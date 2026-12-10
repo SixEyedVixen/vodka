@@ -821,12 +821,40 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
 
+/// Whether `larp-ultrawide`'s any-resolution patches run with a size this
+/// run (`apps/larp` mods, before the title starts): the title then takes an
+/// output size it does not list.
+static ANY_SIZE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says that any-resolution patches run with a size this run ([`ANY_SIZE`]).
+pub fn any_size_patched() {
+    ANY_SIZE.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn any_size() -> bool {
+    ANY_SIZE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The largest of the title's own sizes inside `w` x `h` (the smallest of
+/// them when none fits).
+fn listed_within(w: u32, h: u32) -> (u32, u32) {
+    larp_game::settings::TITLE_SIZES
+        .iter()
+        .copied()
+        .filter(|&(lw, lh)| lw <= w && lh <= h)
+        .max_by_key(|&(lw, lh)| u64::from(lw) * u64::from(lh))
+        .unwrap_or((1280, 720))
+}
+
 /// Retail b99f876b: the UI plane (the video settings' `uiOverlay` +0x638 and
 /// `uiResolution` +0x63C, +0x640). With it on, the title makes a second set
 /// of back buffers at that size, draws its interface into it and hands both
 /// planes over (`larp_gpu` planes stretches each over the window). With an
 /// output other than 4K it is on at 4K, as the back-buffer budget sized for
-/// that output expects (`apps/larp` hooks' `backbuffer_budget`); at 4K it is
+/// that output expects (`apps/larp` hooks' `backbuffer_budget`), also for a
+/// size the title does not list (16:10): `larp-ultrawide` reads this layer's
+/// detour of the settings apply as a fork that forces 3840x2160 here, and
+/// maps its UI from that size; at 4K it is
 /// off, as the stock budget expects (a flag the title saved from a run at
 /// another size would otherwise stay on). The size is the run's, from its
 /// first apply: the title makes its back buffers once.
@@ -845,6 +873,20 @@ unsafe fn ui_layout(block: *mut u8, first: bool) {
     unsafe {
         if first {
             *run = (read(block, width_at, Kind::U32) as u32, read(block, height_at, Kind::U32) as u32);
+            // A size the title does not list (16:10, saved from a run that had
+            // `larp-ultrawide`'s any-resolution patches) with no such patches
+            // now: the title would take one of its own modes while the budget
+            // was sized for this one. Take the listed size it would fit to.
+            let (w, h) = *run;
+            if w != 0 && h != 0 && !larp_game::settings::title_lists(w, h) && !any_size() {
+                let (lw, lh) = listed_within(w, h);
+                write(block, width_at, Kind::U32, f64::from(lw));
+                write(block, height_at, Kind::U32, f64::from(lh));
+                println!(
+                    "ui layout      output {w}x{h} is not one of the title's sizes and no any-resolution patches are on: {lw}x{lh}"
+                );
+                *run = (lw, lh);
+            }
             println!(
                 "ui layout      output {}x{}; the title's UI plane as it came: on {}, {}x{}",
                 run.0,
@@ -995,6 +1037,16 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlisted_size_without_the_patches_falls_back_to_the_listed_one_inside() {
+        assert_eq!(listed_within(2560, 1600), (2560, 1440));
+        assert_eq!(listed_within(3840, 2400), (3840, 2160));
+        assert_eq!(listed_within(1920, 1200), (1920, 1080));
+        assert_eq!(listed_within(1680, 1050), (1664, 936));
+        assert_eq!(listed_within(1280, 800), (1280, 720));
+        assert_eq!(listed_within(800, 600), (1280, 720));
+    }
 
     #[test]
     fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
