@@ -153,7 +153,9 @@ pub fn start_ultrawide(game_dir: Option<&Path>) {
     };
     let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
     if started.patching && started.res.is_some() {
-        larp_hle::settings::any_size_patched();
+        // Asked at the title's first settings apply: whether the patches went
+        // in, which the output size and the back-buffer budget follow.
+        larp_hle::settings::any_size_patches(larp_ultrawide::settle);
     }
     let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
     tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide on");

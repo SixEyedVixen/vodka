@@ -83,11 +83,24 @@ pub fn start_at(dir: PathBuf, game_dir: Option<PathBuf>, hosted: Option<(u32, u3
     Started { res: o.res, patching, ini: dir.join("uw-options.ini") }
 }
 
+/// VODKA: whether the patches [`start_at`] asked for are in the game, for
+/// sizing memory from them: true once every patch of its list is written
+/// (waiting while they are being written); otherwise false, and the
+/// patcher then writes none for the rest of the run (no late patch to a
+/// size the host has already gone without). Call once the game image is
+/// loaded, before what depends on the answer.
+pub fn settle() -> bool {
+    patches::GATE.settle()
+}
+
 /// The size the UI is laid out at for a `res` output with the default
 /// `hud_scale` (4K proportions: at least 3840x2160 in both directions, so
 /// 3840x2400 at 16:10), which the Series S UI plane's target is sized to:
 /// VODKA's back-buffer budget for a [`start_at`] `hosted` run makes room for it.
 pub fn ui_size(res: (u32, u32)) -> (u32, u32) {
-    let o = options::Options { res: Some(res), ..Default::default() };
+    let o = options::Options {
+        res: Some(res),
+        ..Default::default()
+    };
     patches::ui_size(&o).unwrap_or(res)
 }

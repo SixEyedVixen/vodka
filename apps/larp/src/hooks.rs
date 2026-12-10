@@ -369,18 +369,27 @@ pub fn capacities(blake3_hex: &str, base: usize) {
 /// other output (at 4K: two back buffers only); each is this layer's own
 /// footprint of an RGBA8 target (`larp_gpu` `resource.rs` `footprint`:
 /// 64 KiB tiles of 128x128). 3840x2160 0x4000000, 1920x1080 0x5200000,
-/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment),
-/// else at the title's first settings apply, which names it and comes
-/// before the device is made.
+/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment)
+/// and one the title lists ([`budget_now`]), else at the title's first
+/// settings apply, which settles it and comes before the device is made.
 // shortcut: two buffers a set (the title makes three with triple buffering
 // on) of four bytes a pixel, at the size asked for (the title takes the
 // nearest of its listed modes).
 fn backbuffer_budget(c: &larp_game::hooks::Capacities, base: usize) {
     let sites = c.backbuffer_budget;
-    if let Some((w, h)) = larp_hle::settings::output_size() {
+    if let Some((w, h)) = budget_now(larp_hle::settings::output_size()) {
         patch_backbuffer_budget(&sites, base, w, h);
     }
     larp_hle::settings::on_output(move |w, h| patch_backbuffer_budget(&sites, base, w, h));
+}
+
+/// The output size to budget for before the title runs: the environment's,
+/// when the title lists it. A size it does not list (16:10) is the run's
+/// only if `larp-ultrawide`'s any-resolution patches went in, which the
+/// first settings apply settles (`larp_hle::settings` `ui_layout`: the
+/// listed size inside it otherwise), so its budget waits for that.
+fn budget_now(output: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    output.filter(|&(w, h)| larp_game::settings::title_lists(w, h))
 }
 
 /// The budget for a `w` x `h` output (`None` before the size is known).
@@ -2703,7 +2712,19 @@ pub fn population(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod backbuffer_budget_tests {
-    use super::backbuffer_budget_for;
+    use super::{backbuffer_budget_for, budget_now};
+
+    #[test]
+    fn only_listed_sizes_are_budgeted_before_the_title_runs() {
+        // Listed: the environment's size is the run's.
+        assert_eq!(budget_now(Some((1920, 1080))), Some((1920, 1080)));
+        assert_eq!(budget_now(Some((3840, 2160))), Some((3840, 2160)));
+        // 16:10: waits for the first settings apply, which takes 2560x1440
+        // when the any-resolution patches did not go in.
+        assert_eq!(budget_now(Some((2560, 1600))), None);
+        assert_eq!(budget_now(Some((3840, 2400))), None);
+        assert_eq!(budget_now(None), None);
+    }
 
     #[test]
     fn budgets_match_the_title_at_every_listed_output() {

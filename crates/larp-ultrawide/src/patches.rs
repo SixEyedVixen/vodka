@@ -1004,6 +1004,65 @@ fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
     let ok = unsafe { ReadProcessMemory(-1isize as *mut c_void, addr as *const c_void, v.as_mut_ptr().cast(), n, &mut got) };
     (ok != 0 && got == n).then_some(v)
 }
+
+/// VODKA: whether the patcher's writes may still land, for a host that has to size memory from the outcome
+/// ([`settle`]). The patcher claims it before its first write; a host that settles first closes it.
+pub(crate) struct Gate(std::sync::atomic::AtomicU8);
+
+impl Gate {
+    const OPEN: u8 = 0;
+    const WRITING: u8 = 1;
+    const IN: u8 = 2;
+    const CLOSED: u8 = 3;
+
+    pub(crate) const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(Self::OPEN))
+    }
+
+    /// The patcher, before its first write: false once the gate is closed (write nothing).
+    pub(crate) fn begin(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .compare_exchange(
+                Self::OPEN,
+                Self::WRITING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// The patcher, after its last write.
+    pub(crate) fn finish(&self) {
+        self.0.store(Self::IN, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == Self::CLOSED
+    }
+
+    /// The host: true when every patch of the list is in (waiting while they are being written); false, and the
+    /// gate closed for good, when none is.
+    pub(crate) fn settle(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        loop {
+            match self.0.compare_exchange(
+                Self::OPEN,
+                Self::CLOSED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return false,
+                Err(Self::WRITING) => std::thread::yield_now(),
+                Err(state) => return state == Self::IN,
+            }
+        }
+    }
+}
+
+/// The gate of this process's patcher.
+pub(crate) static GATE: Gate = Gate::new();
+
 pub fn memory_patcher(o: Options) {
     let start = std::time::Instant::now();
     // VODKA: built into vodka.exe, whose own image is large enough to look like a candidate; skip it.
@@ -1014,6 +1073,10 @@ pub fn memory_patcher(o: Options) {
     let mut bad: Vec<usize> = vec![]; // differing offsets
     // 30 min: a fork may prepare thousands of pipelines before it maps the game (VIctory-xmem: 8 min)
     while start.elapsed() < std::time::Duration::from_secs(1800) {
+        if GATE.closed() {
+            eprintln!("uw: the host went on without the patches; none made");
+            return;
+        }
         let mut addr = 0x10000usize;
         let mut m = Mbi { base: 0, alloc: 0, ap: 0, _p1: 0, size: 0, state: 0, protect: 0, ty: 0, _p2: 0 };
         while addr < 0x7fff_ffff_0000 && unsafe { VirtualQuery(addr as *const c_void, &mut m, size_of::<Mbi>()) } != 0 {
@@ -1055,10 +1118,15 @@ pub fn memory_patcher(o: Options) {
                 });
                 if let Err(b) = &list && !b.is_empty() { bad = b.clone() }
                 if let Ok(list) = list {
-                    tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
                     if o.disable_upscaling == DisableUpscaling::Full && list.iter().any(|(at, _, _)| *at == 0x007e_9421 || *at == 0x028e_f69a) {
                         eprintln!("uw: disable_upscaling = full: disabled active FSR_4K/upscaler patch in memory");
                     }
+                    // VODKA: nothing between begin and finish but the writes (a host settling waits for finish).
+                    if !GATE.begin() {
+                        eprintln!("uw: the host went on without the patches; none made");
+                        return;
+                    }
+                    tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
                     for (at, _, new) in &list {
                         let mut old = 0u32;
                         unsafe {
@@ -1067,6 +1135,7 @@ pub fn memory_patcher(o: Options) {
                             VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
                         }
                     }
+                    GATE.finish();
                     eprintln!("uw: patched the game in memory at {base:#x} ({} patches)", list.len());
                     return;
                 }
@@ -1085,6 +1154,35 @@ pub fn memory_patcher(o: Options) {
 
 #[cfg(test)]
 mod tests {
+    use super::Gate;
+
+    #[test]
+    fn the_gate_answers_what_went_in_and_stops_late_patches() {
+        // Settled before the patcher wrote: no patches, and none later.
+        let g = Gate::new();
+        assert!(!g.settle());
+        assert!(g.closed());
+        assert!(!g.begin());
+        assert!(!g.settle());
+        // Settled after every write: in.
+        let g = Gate::new();
+        assert!(g.begin());
+        g.finish();
+        assert!(g.settle());
+        assert!(!g.closed());
+        // Settled mid-write: waits for the last write, then in.
+        let g = std::sync::Arc::new(Gate::new());
+        assert!(g.begin());
+        let host = std::thread::spawn({
+            let g = g.clone();
+            move || g.settle()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!host.is_finished());
+        g.finish();
+        assert!(host.join().unwrap());
+    }
+
     #[test]
     fn game_version_is_read_from_the_header_and_the_config() {
         let mut img = vec![0u8; 0x200];
