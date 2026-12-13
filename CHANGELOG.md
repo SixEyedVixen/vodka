@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added a season override for the experimental Dynamic Weather Fix. `LARP_WEATHER_SEASON` holds one season (`0`–`7`) or changes it over time (`random`, `florida` or `year`), so the weather is no longer stuck in Chapter 1's dry season. In `florida` mode the seasons drift to their neighbours instead of jumping, and `LARP_WEATHER_RAIN` (`low`, `normal`, `high` or a percentage) sets how often it rains. The F10 menu (Picture page) has the season mode (vanilla, florida overhaul, random jumps), season length, shuffle season, rainy season chance, rain length (x1–x3), optional hurricanes, less or no fog and clouds, more rain in the wet season, the rain fix, and day and night length (100–400%); they apply live and are never kept in saves. With nothing set, the season drifts as florida overhaul; `vanilla` keeps the story's seasons. See README → Seasons.
+- Added an experimental Rain Fix (`LARP_RAIN_FIX=1`, launcher: Rain Fix): wet weather types in game 1.0.2.1 point at presets that do not rain, so storms came without rain. They now use the game's own rainy presets, and the falling rain follows the weather. The F10 panel shows the current weather, season and rain fix state. Rain fix by Enlil (from his ReShade add-on, after KetcappDev's Larp Universal Rain Fix), ported to VODKA. See README → Rain Fix.
+
 ## 0.7.0 - Camera controls, background saves and experimental Radeon support
 
 ### Camera and launcher

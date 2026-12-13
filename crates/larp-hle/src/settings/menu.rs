@@ -776,6 +776,7 @@ fn show_controls(s: &State) {
     let top = s.menu.top[CONTROLS_PAGE];
     let mut rows = Vec::new();
     rows.push(title_bar(CONTROLS_PAGE));
+    rows.extend(world_row());
     rows.push(row(
         Band::Plain,
         vec![
@@ -867,6 +868,22 @@ fn show_controls(s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
+/// The current weather and season, when something reports them
+/// ([`super::set_world_line`]): a row per line (at most two), each cut to the
+/// panel's width.
+fn world_row() -> Vec<Row> {
+    let text = super::world_line();
+    let max = (COLUMNS - 2) as usize;
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .take(2)
+        .map(|line| {
+            let line: String = line.chars().take(max).collect();
+            row(Band::Plain, vec![span(1, line, Tone::Value)])
+        })
+        .collect()
+}
+
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &mut State) {
     let page = s.menu.page;
@@ -880,6 +897,7 @@ fn show(s: &mut State) {
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
+    rows.extend(world_row());
     let about_page = match PAGES[page] {
         Page::Picture => "Read in the title's code.",
         Page::Untested => "Read by the title; their effect on this host is not known.",
