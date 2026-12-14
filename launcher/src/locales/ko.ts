@@ -1625,4 +1625,6 @@ export default {
   "Weather: preview types": "날씨: 유형 미리보기",
   "Time: day length": "시간: 낮 길이",
   "Time: night length": "시간: 밤 길이",
+  "Season: Spring 2 (tinted light)": "계절: 봄 2 (색조가 있는 조명)",
+  "Season: Summer 2 (tinted light)": "계절: 여름 2 (색조가 있는 조명)",
 } satisfies Record<string, string>

@@ -1412,4 +1412,6 @@ export default {
   "Weather: preview types": "Wetter: Typvorschau",
   "Time: day length": "Zeit: Tageslänge",
   "Time: night length": "Zeit: Nachtlänge",
+  "Season: Spring 2 (tinted light)": "Jahreszeit: Frühling 2 (getöntes Licht)",
+  "Season: Summer 2 (tinted light)": "Jahreszeit: Sommer 2 (getöntes Licht)",
 } satisfies Record<string, string>

@@ -616,7 +616,7 @@ export const gameTabLaunchFields: string[] = [
   'gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix',
   'weather_seasons', 'season_days', 'shuffle_season', 'rain_chance', 'rain_length',
   'hurricanes', 'fog', 'clouds', 'wet_season_rain', 'rain_fix', 'weather_preview',
-  'day_length', 'night_length',
+  'day_length', 'night_length', 'season_spring_2', 'season_summer_2',
 ]
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 

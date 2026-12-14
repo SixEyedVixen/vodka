@@ -1609,4 +1609,6 @@ export default {
   "Weather: preview types": "天气：预览天气类型",
   "Time: day length": "时间：白天长度",
   "Time: night length": "时间：夜晚长度",
+  "Season: Spring 2 (tinted light)": "季节：春季 2（偏色光照）",
+  "Season: Summer 2 (tinted light)": "季节：夏季 2（偏色光照）",
 } satisfies Record<string, string>

@@ -1412,4 +1412,6 @@ export default {
   "Weather: preview types": "الطقس: معاينة الأنواع",
   "Time: day length": "الوقت: طول النهار",
   "Time: night length": "الوقت: طول الليل",
+  "Season: Spring 2 (tinted light)": "الموسم: الربيع 2 (إضاءة ملوّنة)",
+  "Season: Summer 2 (tinted light)": "الموسم: الصيف 2 (إضاءة ملوّنة)",
 } satisfies Record<string, string>

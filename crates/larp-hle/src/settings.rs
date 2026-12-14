@@ -30,7 +30,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 
 use larp_game::hooks::SettingsManager;
-use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
+use larp_game::settings::{
+    BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of,
+};
 
 pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
 pub use menu::{
@@ -160,9 +162,11 @@ static SHUFFLE_CHOICE: AtomicU8 = AtomicU8::new(0);
 // The preview tool: its choice (0 off) and a count of its changes.
 static PREVIEW_CHOICE: AtomicU8 = AtomicU8::new(0);
 static PREVIEW_STEPS: AtomicU8 = AtomicU8::new(0);
+// The seasons (bit = rank) switched off for the random modes.
+static SEASONS_OFF: AtomicU8 = AtomicU8::new(0);
 
-/// The F10 menu's season mode: 1 the story's, 2 florida, 3 random; `None`
-/// when left at default.
+/// The F10 menu's season mode: 1 vanilla (the story's), 2 florida overhaul,
+/// 3 random jumps; `None` when left at default.
 pub fn weather_seasons() -> Option<u8> {
     let v = WEATHER_SEASONS.load(Ordering::Relaxed);
     (v != 0).then_some(v)
@@ -227,6 +231,12 @@ pub fn season_shuffles() -> u8 {
 /// changes (each new count: the next weather kind).
 pub fn weather_preview() -> (bool, u8) {
     (PREVIEW_CHOICE.load(Ordering::Relaxed) != 0, PREVIEW_STEPS.load(Ordering::Relaxed))
+}
+
+/// The seasons (bit = rank 0 to 7) the random season modes may pick: all but
+/// those switched off in F10.
+pub fn seasons_allowed() -> u8 {
+    !SEASONS_OFF.load(Ordering::Relaxed)
 }
 
 fn switch(a: &AtomicU8) -> Option<bool> {
@@ -391,7 +401,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::WetSeasonRain
         | Target::SeasonDays
         | Target::ShuffleSeason
-        | Target::WeatherPreview => None,
+        | Target::WeatherPreview
+        | Target::SeasonOn(_) => None,
     };
     match value {
         Some(v) => Some((text.trim().to_owned(), v)),
@@ -468,6 +479,14 @@ fn ours(target: Target, value: Option<f64>) {
             WET_SEASON_RAIN.store(value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u8), Ordering::Relaxed)
         }
         Target::SeasonDays => SEASON_DAYS.store(value.map_or(0, |v| v.round().clamp(1.0, 30.0) as u8), Ordering::Relaxed),
+        Target::SeasonOn(rank) => {
+            let bit = 1u8 << (rank & 7);
+            if value.is_some_and(|v| v < 0.5) {
+                SEASONS_OFF.fetch_or(bit, Ordering::Relaxed);
+            } else {
+                SEASONS_OFF.fetch_and(!bit, Ordering::Relaxed);
+            }
+        }
         Target::WeatherPreview => {
             let choice = value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u8);
             if PREVIEW_CHOICE.swap(choice, Ordering::Relaxed) != choice {
@@ -521,6 +540,7 @@ fn ours_status(target: Target) -> String {
         | Target::SeasonDays
         | Target::ShuffleSeason
         | Target::WeatherPreview
+        | Target::SeasonOn(_)
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
     }
@@ -980,7 +1000,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::WetSeasonRain
             | Target::SeasonDays
             | Target::ShuffleSeason
-            | Target::WeatherPreview => None,
+            | Target::WeatherPreview
+            | Target::SeasonOn(_) => None,
         }
     }
 }
@@ -1033,7 +1054,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::WetSeasonRain
             | Target::SeasonDays
             | Target::ShuffleSeason
-            | Target::WeatherPreview => {}
+            | Target::WeatherPreview
+            | Target::SeasonOn(_) => {}
         }
     }
 }

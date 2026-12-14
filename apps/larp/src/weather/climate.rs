@@ -30,7 +30,7 @@ use super::{
 use crate::rain::Look;
 
 /// Shown in the F10 weather line.
-pub(super) const VERSION: &str = "FloridaWeatherFix v5.0";
+pub(super) const VERSION: &str = "FloridaWeatherFix v6.0";
 
 /// The clock's minute scale (1: as the title).
 const MINUTE_SCALE: usize = 0x07F0_28E0;
@@ -94,7 +94,8 @@ pub(super) struct Now {
     pub cur_rank: i32,
 }
 
-/// Whether `force_type` is this module's hurricane (the watchdog leaves it).
+/// Whether `force_type` is held by this module, a hurricane or the preview tool
+/// (the watchdog leaves it: each lets itself go).
 pub(super) fn holds(force_type: i32) -> bool {
     force_type >= 0
         && with(|c| c.hurricane.is_some_and(|(ty, _)| ty == force_type) || c.preview == Some(force_type))
@@ -122,6 +123,12 @@ pub(super) fn status() -> String {
         if !l.is_empty() {
             out.push_str(&format!("   {name} {l}"));
         }
+    }
+    let allowed = larp_hle::settings::seasons_allowed();
+    if allowed != 0xFF && allowed != 0 {
+        const NAMES: [&str; 8] = ["Winter 1", "Winter 2", "Spring 1", "Spring 2", "Summer 1", "Summer 2", "Autumn 1", "Autumn 2"];
+        let off: Vec<&str> = (0..8).filter(|r| allowed & (1 << r) == 0).map(|r| NAMES[r]).collect();
+        out.push_str(&format!("   Off: {}", off.join(", ")));
     }
     if larp_hle::settings::hurricanes() {
         out.push_str(if with(|c| c.hurricane.is_some()) { "   Hurricane!" } else { "   Hurricanes on" });
@@ -151,6 +158,12 @@ fn trim(v: f32) -> String {
 /// # Safety
 /// The weather tables are loaded and `now.clk` is valid.
 pub(super) unsafe fn tick(t: &At, now: &Now) {
+    // A save (which may run on another thread) has the title's own offset in
+    // place until it ends: leave everything be until it is done. `longer_rain`
+    // checks again under the lock, so a save starting right now is safe too.
+    if with(|c| c.save_depth) > 0 {
+        return;
+    }
     unsafe {
         day_night(t, now);
         longer_rain(t, now);
@@ -171,6 +184,12 @@ unsafe fn preview(t: &At, now: &Now) {
                 release = !now.mission;
                 tracing::info!("weather: preview off");
             }
+            c.preview_steps = Some(steps);
+            return;
+        }
+        // A choice left on from an earlier session (read from settings.ini) does
+        // not start the preview: only a change in this one does.
+        if c.preview_steps.is_none() {
             c.preview_steps = Some(steps);
             return;
         }
@@ -354,7 +373,7 @@ pub(super) unsafe fn after_save(t: &At, mine: Option<f32>) {
 /// A save was loaded: its offset and weather are the title's own.
 pub(super) fn on_load() {
     with(|c| {
-        c.scale_mine = None;
+        // `scale_mine` stays: the minute scale is not in the save, ours lives on.
         c.offset_mine = None;
         c.own_offset = None;
         c.drift_sec = 0.0;
@@ -384,8 +403,9 @@ fn replacement(look: Look, ty: i32, day: i32, rank: i32, (fog, clouds, wet): (u8
     };
     // Every weather that does not rain, whatever its kind (the wet season's own
     // kinds are not all known by name).
+    // Never a hurricane the game's own schedule brings.
     let wet_season = rank == 5 || rank == 6;
-    if wet_season && look_now != Look::Wet && gone(wet, 0x5A1) {
+    if wet_season && !matches!(look_now, Look::Wet | Look::Hurricane) && gone(wet, 0x5A1) {
         return Some("shower");
     }
     (look_now != look).then_some("clear")
@@ -536,6 +556,7 @@ mod tests {
         assert_eq!(replacement(Look::Dry, 33, 100, 1, (0, 0, 2)), None, "not in the dry season");
         assert_eq!(replacement(Look::Other, 36, 100, 5, (0, 0, 2)), Some("shower"), "unknown kinds rain too");
         assert_eq!(replacement(Look::Other, 36, 100, 1, (2, 2, 2)), None, "unknown kinds are left otherwise");
+        assert_eq!(replacement(Look::Hurricane, 37, 100, 6, (2, 2, 2)), None, "the game's hurricanes stay");
         // Less / more: about half, the same all day.
         let kept = (0..2000).filter(|&d| replacement(Look::Fog, 30, d, 1, (1, 0, 0)).is_none()).count();
         assert!((800..1200).contains(&kept), "{kept}");

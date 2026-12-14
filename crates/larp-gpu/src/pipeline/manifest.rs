@@ -145,12 +145,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
+    // The weather fix's season, rain and status options (`apps/larp`
+    // `weather`, `rain`): game logic only, no pipeline reads them.
+    "LARP_RAIN_FIX",
+    "LARP_WEATHER_RAIN",
     "LARP_WEATHER_SEASON",
     "LARP_WEATHER_SEASON_DAYS",
-    "LARP_WEATHER_YEAR_DAYS",
-    "LARP_WEATHER_RAIN",
     "LARP_WEATHER_STATUS",
-    "LARP_RAIN_FIX",
+    "LARP_WEATHER_YEAR_DAYS",
     "LARP_VSYNC",
     "LARP_NO_TEARING",
     "LARP_PERF_OVERLAY",

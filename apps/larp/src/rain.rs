@@ -334,6 +334,8 @@ pub(crate) enum Look {
     /// Sun, clear sky, light clouds.
     Dry,
     Wet,
+    /// The game's own hurricane: left as it is.
+    Hurricane,
     Other,
 }
 
@@ -354,6 +356,7 @@ fn look_of_kind(kind: u32) -> Look {
         for &(hash, _) in SEEN_KINDS {
             m.insert(hash, Look::Dry);
         }
+        m.insert(joaat("hurricane"), Look::Hurricane);
         m
     });
     if rainy_base(kind).is_some() {
@@ -441,17 +444,17 @@ pub(crate) unsafe fn base_type_named(base: usize, name: &str) -> Option<usize> {
     (0..FIRST_CYCLE_TYPE.min(types.count)).find(|&i| unsafe { types.kind(i) } == want)
 }
 
-/// The rain effect follows the wet weather, or is left to the game.
+/// How heavy the schedule's rain falls now (0 to 1), `None` when it is dry
+/// or a mission or script sets the weather.
 ///
 /// # Safety
 /// On the title's thread, after its weather update.
-unsafe fn falling_rain(site: &Site, state: &mut State) {
-    let fx = site.base + RAIN_FX_OVERRIDE;
+unsafe fn rain_now(site: &Site) -> Option<f32> {
     let mission = unsafe { get::<u8>(site.base + site.on_mission_flag) } != 0 || {
         let mgr = unsafe { get::<usize>(site.base + site.atmos_preset_mgr_ptr) };
         mgr != 0 && unsafe { get::<u32>(mgr + 4) } > 0
     };
-    let want = match (mission, unsafe { Types::now(site.base) }) {
+    match (mission, unsafe { Types::now(site.base) }) {
         (false, Some(types)) => {
             let interp = sanitize_interp(unsafe { get::<f32>(site.base + INTERP) });
             let rain_of = |idx: i32| {
@@ -467,7 +470,16 @@ unsafe fn falling_rain(site: &Site, state: &mut State) {
             (wet > 0.0).then(|| wet.min(1.0))
         }
         _ => None,
-    };
+    }
+}
+
+/// The rain effect follows the wet weather, or is left to the game.
+///
+/// # Safety
+/// On the title's thread, after its weather update.
+unsafe fn falling_rain(site: &Site, state: &mut State) {
+    let fx = site.base + RAIN_FX_OVERRIDE;
+    let want = unsafe { rain_now(site) };
     let now = unsafe { get::<f32>(fx) };
     match (want, state.fx_saved) {
         (Some(w), None) => {
@@ -625,12 +637,33 @@ unsafe fn status_line(site: &Site, state: &State, rain: bool) -> String {
         second.push_str(&fix);
     }
     second.push_str(&crate::weather::fix_extras());
-    let second = second.trim_start();
-    if !second.is_empty() {
-        line.push('\n');
-        line.push_str(second);
+    let mut out = pack(&line);
+    let rest = pack(second.trim_start());
+    if !rest.is_empty() {
+        out.push('\n');
+        out.push_str(&rest);
     }
-    line
+    out
+}
+
+/// The F10 panel's width for the weather line, in characters.
+const LINE_WIDTH: usize = 72;
+
+/// Breaks `text` ("a   b   c") into lines of at most [`LINE_WIDTH`] characters at
+/// its three-space gaps, so the F10 panel shows every part instead of cutting the
+/// end off.
+fn pack(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for part in text.split("   ").filter(|p| !p.is_empty()) {
+        match lines.last_mut() {
+            Some(last) if last.chars().count() + 3 + part.chars().count() <= LINE_WIDTH => {
+                last.push_str("   ");
+                last.push_str(part);
+            }
+            _ => lines.push(part.to_owned()),
+        }
+    }
+    lines.join("\n")
 }
 
 extern "system" fn hook_update_dynamic() {
@@ -706,7 +739,7 @@ pub fn install(blake3_hex: &str, base: usize, weather_hooked: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Look, blend_rain, joaat, look_of_kind, name_of_hash, rainy_base, sanitize_interp, season_of};
+    use super::{LINE_WIDTH, Look, blend_rain, joaat, look_of_kind, name_of_hash, pack, rainy_base, sanitize_interp, season_of};
 
     #[test]
     fn interp_and_missing_next_type_preserve_rain() {
@@ -744,13 +777,23 @@ mod tests {
     }
 
     #[test]
+    fn long_weather_lines_wrap_at_the_gaps() {
+        let text = "FloridaWeatherFix v5.0   Rain fix: falling 0.60   Rain x2   Day 150% Night 100%   Fog none   Clouds less   Wet rain all day   Hurricanes on";
+        let packed = pack(text);
+        assert!(packed.lines().all(|l| l.chars().count() <= LINE_WIDTH), "{packed}");
+        assert_eq!(packed.replace('\n', "   "), text, "nothing lost");
+        assert_eq!(pack("Weather: Clear   Season: Winter 2"), "Weather: Clear   Season: Winter 2");
+        assert_eq!(season_of(&pack("Weather: Partly cloudy -> Thunderstorm 45% (held: Hurricane)   Season: Autumn 1")), Some("Autumn 1"));
+    }
+
+    #[test]
     fn weather_kinds_have_their_looks() {
         assert_eq!(look_of_kind(joaat("fog")), Look::Fog);
         assert_eq!(look_of_kind(joaat("misty")), Look::Fog);
         assert_eq!(look_of_kind(joaat("overcastdark")), Look::Clouds);
         assert_eq!(look_of_kind(joaat("extrasunny")), Look::Dry);
         assert_eq!(look_of_kind(joaat("thunder")), Look::Wet);
-        assert_eq!(look_of_kind(joaat("hurricane")), Look::Other);
+        assert_eq!(look_of_kind(joaat("hurricane")), Look::Hurricane);
         assert_eq!(look_of_kind(0xD978_B73F), Look::Dry);
         assert_eq!(name_of_hash(0xE772_2212), Some("Fair"));
     }

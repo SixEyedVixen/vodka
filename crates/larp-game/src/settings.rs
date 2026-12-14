@@ -116,6 +116,10 @@ pub enum Target {
     /// A test tool: shows the weather kinds one by one (`apps/larp` `weather`);
     /// 0 off, any other change the next one.
     WeatherPreview,
+    /// Whether the random season modes may pick this season (rank 0 to 7):
+    /// 0 off, 1 on (`apps/larp` `weather`). The menu offers it for the two
+    /// two seasons with a tinted light, Spring 2 (3) and Summer 2 (5).
+    SeasonOn(u8),
 }
 
 impl Target {
@@ -143,7 +147,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
-            Target::WeatherSeasons => Some("setx value, else vanilla"),
+            Target::WeatherSeasons => Some("setx value, else florida overhaul"),
             Target::RainChance => Some("setx value, else 35%"),
             Target::RainFix => Some("launcher/setx value, else vanilla (off)"),
             Target::RainLength => Some("vanilla, x1"),
@@ -153,6 +157,7 @@ impl Target {
             Target::SeasonDays => Some("setx value, else vanilla (2 days)"),
             Target::ShuffleSeason => Some("vanilla, no shuffle"),
             Target::WeatherPreview => Some("vanilla, off"),
+            Target::SeasonOn(_) => Some("vanilla, on"),
         }
     }
 
@@ -193,7 +198,8 @@ impl Target {
             | Target::WetSeasonRain
             | Target::SeasonDays
             | Target::ShuffleSeason
-            | Target::WeatherPreview => false,
+            | Target::WeatherPreview
+            | Target::SeasonOn(_) => false,
         }
     }
 }
@@ -312,6 +318,8 @@ pub enum Page {
     Picture,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
+    /// The weather and the length of day and night (`apps/larp` `weather`).
+    Weather,
 }
 
 /// One value offered: its text in the file and the menu, and the number
@@ -346,7 +354,6 @@ impl Setting {
     pub const fn ini_only(&self) -> bool {
         matches!(self.target, Target::FrameWarp)
     }
-
 
     /// Whether the option is given at the launch alone, by its environment
     /// variable: the output size, which the launcher passes through
@@ -884,7 +891,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "weather_seasons",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: seasons",
         about: "Vanilla: the story's season (Chapter 1 stays dry). Florida overhaul: drifts month to month. Random jumps: any season.",
         target: Target::WeatherSeasons,
@@ -894,7 +901,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "season_days",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: season length",
         about: "Florida overhaul and random jumps: how many in-game days each season lasts. The season changes at 06:00.",
         target: Target::SeasonDays,
@@ -904,7 +911,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "shuffle_season",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: shuffle season",
         about: "Set it to either choice to draw a new season now (florida overhaul, random jumps), without sleeping.",
         target: Target::ShuffleSeason,
@@ -914,7 +921,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "rain_chance",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: rainy season chance",
         about: "Florida overhaul and random jumps: the chance that each new season is a rainy one. Rain still comes and goes in it.",
         target: Target::RainChance,
@@ -924,7 +931,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "rain_length",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: rain length",
         about: "Once rain comes, the weather schedule slows so it lasts this many times longer, then catches up while dry.",
         target: Target::RainLength,
@@ -934,7 +941,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "hurricanes",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: hurricanes",
         about: "Now and then a hurricane for a few hours in the wet season, most likely in September. Missions keep their own weather.",
         target: Target::Hurricanes,
@@ -944,7 +951,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "fog",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: fog",
         about: "Fog and mist from the weather schedule: as the game, less (about half the days keep it), or none (clear instead).",
         target: Target::Fog,
@@ -954,7 +961,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "clouds",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: clouds",
         about: "Cloudy and overcast weather from the schedule: as the game, less (about half the days keep it), or none (clear).",
         target: Target::Clouds,
@@ -964,7 +971,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "wet_season_rain",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: wet season rain",
         about: "In the wet season (summer and September): dry spells turn to showers on about half the days (more) or every day (all day).",
         target: Target::WetSeasonRain,
@@ -974,7 +981,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "rain_fix",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: rain fix",
         about: "Game 1.0.2.1: wet weathers that gave only clouds and thunder really rain. Missions and cutscenes keep their own rain.",
         target: Target::RainFix,
@@ -984,9 +991,9 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "weather_preview",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Weather: preview types",
-        about: "Test tool, free roam: each change shows the next weather kind (unknown ones first); its number is on the F10 line. Off: back.",
+        about: "Test tool: each change shows the next weather kind (number on the F10 line). Off: back to the schedule.",
         target: Target::WeatherPreview,
         choices: &[c("off", 0.0), c("next", 1.0), c("next again", 2.0)],
         when: When::Now,
@@ -994,7 +1001,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "day_length",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Time: day length",
         about: "How long the day (06:00 to 20:00) lasts against the game's clock. The weather schedule stretches with it.",
         target: Target::DayLength,
@@ -1004,11 +1011,31 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "night_length",
-        page: Page::Picture,
+        page: Page::Weather,
         label: "Time: night length",
         about: "How long the night (20:00 to 06:00) lasts against the game's clock. Nothing of it goes into your saves.",
         target: Target::NightLength,
         choices: TIME_LENGTHS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_spring_2",
+        page: Page::Weather,
+        label: "Season: Spring 2 (tinted light)",
+        about: "Off: Spring 2 (from April) is never picked; its light has a colour tint. No downside, it is a dry season.",
+        target: Target::SeasonOn(3),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_summer_2",
+        page: Page::Weather,
+        label: "Season: Summer 2 (tinted light)",
+        about: "Off: Summer 2 (from late June) is never picked; its light has a colour tint. Downside: half the rainy season, less rain.",
+        target: Target::SeasonOn(5),
+        choices: SWITCH,
         when: When::Now,
         env: None,
     },
@@ -1188,12 +1215,13 @@ mod tests {
     #[test]
     fn the_weather_and_time_options_fit_the_menu() {
         let keys = [
-            "weather_seasons", "season_days", "shuffle_season", "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "wet_season_rain", "weather_preview", "rain_fix",
+            "weather_seasons", "season_days", "shuffle_season", "season_spring_2", "season_summer_2",
+            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "wet_season_rain", "weather_preview", "rain_fix",
             "day_length", "night_length",
         ];
         for key in keys {
             let s = SETTINGS.iter().find(|s| s.key == key).expect(key);
-            assert_eq!(s.page, Page::Picture, "{key}");
+            assert_eq!(s.page, Page::Weather, "{key}");
             assert!(s.label.len() < 32, "{key}");
             assert!(lines(s.about, 74) <= 2, "{key}: {}", s.about);
             assert!(s.env.is_none() && !s.at_launch() && !s.ini_only() && !s.target.in_block(), "{key}");

@@ -1412,4 +1412,6 @@ export default {
   "Weather: preview types": "Hava: tür önizleme",
   "Time: day length": "Zaman: gündüz süresi",
   "Time: night length": "Zaman: gece süresi",
+  "Season: Spring 2 (tinted light)": "Mevsim: ilkbahar 2 (renkli ışık)",
+  "Season: Summer 2 (tinted light)": "Mevsim: yaz 2 (renkli ışık)",
 } satisfies Record<string, string>
