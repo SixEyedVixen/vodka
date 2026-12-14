@@ -111,7 +111,7 @@ For command-line use, `LARP_MODS_DIR` adds a search folder and `LARP_NO_MODS=1` 
 
 ### Seasons (with Dynamic Weather Fix)
 
-With **Dynamic Weather Fix** on (`LARP_WEATHER_FIX=1`), the season no longer stays in Chapter 1's dry season: by default it drifts as *florida overhaul* (below). `LARP_WEATHER_SEASON` (or the F10 menu) picks another mode; `vanilla` keeps the story's seasons.
+With **Dynamic Weather Fix** on (`LARP_WEATHER_FIX=1`), **vanilla** keeps the story's seasons by default; set `LARP_WEATHER_SEASON` (or choose in the F10 menu) to unlock dynamic seasons such as *florida overhaul*, *random jumps*, *year*, or a fixed season (`0`–`7`).
 
 | Value | Effect |
 |---|---|
@@ -125,11 +125,11 @@ The season changes only in free roam, never during a mission or while a script h
 
 #### FloridaWeatherFix options in F10
 
-With **Dynamic Weather Fix** on, the F10 menu's Picture page has these, and they apply at once, without a restart. Left at *default*, the environment variables above count, else the game's own (vanilla) behaviour, except the season mode, which then is *florida overhaul*. The weather choices apply in free roam only: missions, cutscenes and scripts keep the weather they set. Your choices are kept in VODKA's settings file, never in the game's saves.
+With **Dynamic Weather Fix** on, the F10 menu's Picture page has these, and they apply at once, without a restart. Left at *default*, the environment variables above count, else the game's own (*vanilla*) behaviour. The weather choices apply in free roam only: missions, cutscenes and scripts keep the weather they set. Your choices are kept in VODKA's settings file, never in the game's saves.
 
 | Option | What it does |
 |---|---|
-| **Weather: seasons** | *florida overhaul* (the default when neither F10 nor `LARP_WEATHER_SEASON` sets a mode; the `florida` mode above: the season drifts month to month, dry to wet and back), *random jumps* (any season) or *vanilla* (the story's season, as the game). Both change every 2 in-game days at 06:00, or as **Weather: season length** says. Switching to *vanilla* returns to the story's season at once. |
+| **Weather: seasons** | *vanilla* (default when unset: the story's season, as the game), *florida overhaul* (`florida` mode: the season drifts month to month, dry to wet and back), or *random jumps* (any season). Both dynamic modes change every 2 in-game days at 06:00, or as **Weather: season length** says. Switching back to *vanilla* returns to the story's season at once. |
 | **Weather: season length** | 1, 2, 3, 5 or 7 in-game days per season for *florida overhaul* and *random jumps* (default: `LARP_WEATHER_SEASON_DAYS`, else 2). |
 | **Weather: shuffle season** | Set it to either choice (*shuffle*, *shuffle again*) to draw a new season at once, without sleeping. Changing the season mode does the same. |
 | **Weather: rainy season chance** | For *florida overhaul* and *random jumps*: how often the next season is wet, 0–100% (*random jumps* then goes by this chance instead of its bag). At 0% only the dry winter months (mid-December to March) come. Even at 100% a wet day is not rain all day: the game's own schedule brings storms and clear spells, so pair it with a longer rain length for more rain. It counts from the next season change on; use **Weather: shuffle season** to draw one now. |

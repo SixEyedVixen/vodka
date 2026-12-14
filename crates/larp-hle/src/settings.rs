@@ -587,6 +587,21 @@ pub fn load(path: PathBuf) {
 /// weather and season), set by whoever reads them (`apps/larp` `rain`).
 /// Empty: no line.
 static WORLD_LINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static WEATHER_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static RAIN_HOOK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Records which runtime weather hooks were armed at startup for F10 notices.
+pub fn set_weather_hooks(weather: bool, rain: bool) {
+    WEATHER_HOOK_ACTIVE.store(weather, Ordering::Relaxed);
+    RAIN_HOOK_ACTIVE.store(rain, Ordering::Relaxed);
+}
+
+pub(crate) fn weather_hooks() -> (bool, bool) {
+    (
+        WEATHER_HOOK_ACTIVE.load(Ordering::Relaxed),
+        RAIN_HOOK_ACTIVE.load(Ordering::Relaxed),
+    )
+}
 
 /// Sets the F10 panel's world line ([`WORLD_LINE`]).
 pub fn set_world_line(line: String) {

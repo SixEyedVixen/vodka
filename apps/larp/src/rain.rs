@@ -194,6 +194,22 @@ fn rainy_base(kind: u32) -> Option<usize> {
     })
 }
 
+const MIN_PLAUSIBLE_PTR: usize = 0x1_0000;
+/// Base weather types that carry working rain presets on build 1.0.2.1.
+const RAINY_BASE_TYPES: [usize; 5] = [7, 8, 10, 11, 12];
+
+fn plausible_ptr(addr: usize) -> bool {
+    addr >= MIN_PLAUSIBLE_PTR
+}
+
+fn sanitize_interp(interp: f32) -> f32 {
+    if interp.is_finite() { interp.clamp(0.0, 1.0) } else { 0.0 }
+}
+
+fn blend_rain(prev: f32, next_idx: i32, next: f32, interp: f32) -> f32 {
+    if next_idx < 0 { prev } else { prev * (1.0 - interp) + next * interp }
+}
+
 struct Types {
     table: usize,
     count: usize,
@@ -205,7 +221,7 @@ impl Types {
     unsafe fn now(base: usize) -> Option<Self> {
         let table = unsafe { get::<usize>(base + WEATHER_TYPES_PTR) };
         let count = unsafe { get::<u32>(base + WEATHER_TYPE_COUNT) }.min(MAX_TYPES) as usize;
-        (table != 0 && count > FIRST_CYCLE_TYPE).then_some(Self { table, count })
+        (plausible_ptr(table) && count > FIRST_CYCLE_TYPE).then_some(Self { table, count })
     }
 
     fn rec(&self, idx: usize) -> Option<usize> {
@@ -217,7 +233,7 @@ impl Types {
     unsafe fn kind(&self, idx: usize) -> u32 {
         let Some(r) = self.rec(idx) else { return 0 };
         let named = unsafe { get::<usize>(r + TYPE_KIND) };
-        if named != 0 {
+        if plausible_ptr(named) {
             return unsafe { get::<u32>(named) };
         }
         // The base types name no kind: by their own name hash.
@@ -242,7 +258,7 @@ impl Types {
 /// # Safety
 /// `preset` is 0 or a live preset.
 unsafe fn preset_rain(preset: usize) -> f32 {
-    if preset == 0 { -1.0 } else { unsafe { get::<f32>(preset + PRESET_RAIN) } }
+    if !plausible_ptr(preset) { -1.0 } else { unsafe { get::<f32>(preset + PRESET_RAIN) } }
 }
 
 /// Points each wet type that does not rain at the rainy preset of its kind.
@@ -256,6 +272,16 @@ unsafe fn apply_presets(site: &Site, state: &mut State) {
         state.patched.clear();
         state.table = types.table;
     }
+    // Validate all rainy base presets up front so a mismatched table never
+    // leaves earlier records half-patched.
+    for base_type in RAINY_BASE_TYPES {
+        let want = unsafe { types.preset(base_type) };
+        if !(unsafe { preset_rain(want) } > 0.0) {
+            tracing::warn!(base_type, "rain fix: the base preset does not rain: not this build's layout, nothing changed");
+            state.refused = true;
+            return;
+        }
+    }
     let mut changed = 0;
     for i in 0..types.count {
         let Some(base_type) = rainy_base(unsafe { types.kind(i) }) else { continue };
@@ -263,13 +289,13 @@ unsafe fn apply_presets(site: &Site, state: &mut State) {
             continue;
         }
         let want = unsafe { types.preset(base_type) };
-        if !(unsafe { preset_rain(want) } > 0.0) {
-            tracing::warn!(base_type, "rain fix: the base preset does not rain: not this build's layout, nothing more changed");
-            state.refused = true;
-            return;
-        }
         let Some(r) = types.rec(i) else { continue };
-        state.patched.push((i, unsafe { get::<usize>(r + TYPE_PRESET) }));
+        let prev = unsafe { get::<usize>(r + TYPE_PRESET) };
+        if let Some(entry) = state.patched.iter_mut().find(|(idx, _)| *idx == i) {
+            entry.1 = prev;
+        } else {
+            state.patched.push((i, prev));
+        }
         unsafe { put::<usize>(r + TYPE_PRESET, want) };
         changed += 1;
     }
@@ -293,10 +319,11 @@ pub(crate) unsafe fn wet_level(base: usize) -> Option<f32> {
             if by_kind || unsafe { types.rain(i) } > 0.0 { 1.0 } else { 0.0 }
         })
     };
-    let interp = unsafe { get::<f32>(base + INTERP) }.clamp(0.0, 1.0);
+    let interp = sanitize_interp(unsafe { get::<f32>(base + INTERP) });
+    let next_idx = unsafe { get::<i32>(base + NEXT_TYPE_IDX) };
     let prev = wet(unsafe { get::<i32>(base + PREV_TYPE_IDX) });
-    let next = wet(unsafe { get::<i32>(base + NEXT_TYPE_IDX) });
-    Some(prev * (1.0 - interp) + next * interp)
+    let next = wet(next_idx);
+    Some(blend_rain(prev, next_idx, next, interp))
 }
 
 /// What a weather type looks like, for the F10 weather type choices.
@@ -426,13 +453,17 @@ unsafe fn falling_rain(site: &Site, state: &mut State) {
     };
     let want = match (mission, unsafe { Types::now(site.base) }) {
         (false, Some(types)) => {
-            let interp = unsafe { get::<f32>(site.base + INTERP) }.clamp(0.0, 1.0);
+            let interp = sanitize_interp(unsafe { get::<f32>(site.base + INTERP) });
             let rain_of = |idx: i32| {
-                usize::try_from(idx).map_or(0.0, |i| unsafe { types.rain(i) }.max(0.0))
+                usize::try_from(idx).map_or(0.0, |i| {
+                    let r = unsafe { types.rain(i) };
+                    if r.is_finite() { r.max(0.0) } else { 0.0 }
+                })
             };
+            let next_idx = unsafe { get::<i32>(site.base + NEXT_TYPE_IDX) };
             let prev = rain_of(unsafe { get::<i32>(site.base + PREV_TYPE_IDX) });
-            let next = rain_of(unsafe { get::<i32>(site.base + NEXT_TYPE_IDX) });
-            let wet = prev * (1.0 - interp) + next * interp;
+            let next = rain_of(next_idx);
+            let wet = blend_rain(prev, next_idx, next, interp);
             (wet > 0.0).then(|| wet.min(1.0))
         }
         _ => None,
@@ -464,9 +495,18 @@ unsafe fn falling_rain(site: &Site, state: &mut State) {
     }
 }
 
-/// After the title's dynamic weather update, on its thread. Nothing without
-/// [`install`].
-pub fn tick() {
+/// Re-checks presets right away and drops saved rain override state after a save load.
+pub(crate) fn on_load() {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(state) = guard.as_mut() {
+        state.last_check = None;
+        state.fx_saved = None;
+        state.last_status = None;
+    }
+}
+
+/// Applies the rain fix (presets and falling rain), without updating the F10 status line.
+pub(crate) fn tick_rain() {
     let Some(site) = SITE.get() else { return };
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let state = guard.get_or_insert_with(State::default);
@@ -498,6 +538,15 @@ pub fn tick() {
         }
         state.last_check = None;
     }
+}
+
+/// Refreshes the F10 world status line (at most every `STATUS_EVERY`).
+pub(crate) fn refresh_status() {
+    let Some(site) = SITE.get() else { return };
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.get_or_insert_with(State::default);
+    let now = Instant::now();
+    let rain = enabled();
     if state.last_status.is_none_or(|t| now.saturating_duration_since(t) >= STATUS_EVERY) {
         state.last_status = Some(now);
         // SAFETY: as above.
@@ -512,6 +561,13 @@ pub fn tick() {
             larp_hle::settings::set_world_line(line);
         }
     }
+}
+
+/// After the title's dynamic weather update, on its thread. Nothing without
+/// [`install`].
+pub fn tick() {
+    tick_rain();
+    refresh_status();
 }
 
 /// The season named in a status line, if any.
@@ -540,7 +596,7 @@ unsafe fn status_line(site: &Site, state: &State, rain: bool) -> String {
     };
     let prev = unsafe { get::<i32>(site.base + PREV_TYPE_IDX) };
     let next = unsafe { get::<i32>(site.base + NEXT_TYPE_IDX) };
-    let interp = unsafe { get::<f32>(site.base + INTERP) }.clamp(0.0, 1.0);
+    let interp = sanitize_interp(unsafe { get::<f32>(site.base + INTERP) });
     let forced = unsafe { get::<i32>(site.base + site.force_type_idx) };
     let mut line = if prev == next || next < 0 || interp >= 0.995 {
         format!("Weather: {}", name(if interp >= 0.995 && next >= 0 { next } else { prev }))
@@ -582,6 +638,16 @@ extern "system" fn hook_update_dynamic() {
     let orig: extern "system" fn() = unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
     tick();
+}
+
+/// Whether `install` armed the rain fix (or status reporting) for build 1.0.2.1.
+pub fn installed() -> bool {
+    SITE.get().is_some()
+}
+
+/// Whether `blake3_hex` matches the supported 1.0.2.1 executable for hardcoded offsets.
+pub(crate) fn is_target_build(blake3_hex: &str) -> bool {
+    blake3_hex == IMAGE
 }
 
 /// Arms the rain fix for the mapped title at `base` when `LARP_RAIN_FIX=1`.
@@ -640,7 +706,16 @@ pub fn install(blake3_hex: &str, base: usize, weather_hooked: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Look, joaat, look_of_kind, name_of_hash, rainy_base, season_of};
+    use super::{Look, blend_rain, joaat, look_of_kind, name_of_hash, rainy_base, sanitize_interp, season_of};
+
+    #[test]
+    fn interp_and_missing_next_type_preserve_rain() {
+        assert_eq!(sanitize_interp(f32::NAN), 0.0);
+        assert_eq!(sanitize_interp(1.5), 1.0);
+        assert_eq!(sanitize_interp(-0.2), 0.0);
+        assert_eq!(blend_rain(0.75, -1, 0.0, 1.0), 0.75);
+        assert_eq!(blend_rain(0.75, 8, 0.25, 0.5), 0.5);
+    }
 
     #[test]
     fn names_come_from_their_hashes() {

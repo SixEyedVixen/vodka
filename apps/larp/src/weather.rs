@@ -31,9 +31,10 @@ const FREEROAM_TIMEOUT_SEC: f32 = 120.0;
 const RECENT_WINDOW: Duration = Duration::from_secs(600);
 const CLOCK_RUNNING_WINDOW: Duration = Duration::from_secs(5);
 
-struct At {
+pub(super) struct At {
     w: Weather,
     base: usize,
+    is_1021: bool,
 }
 
 static AT: OnceLock<At> = OnceLock::new();
@@ -285,7 +286,7 @@ fn season_mode() -> SeasonMode {
         parse_season_mode(value.as_deref(), days.as_deref())
     });
     // The F10 menu's choices win when they are set; else the environment's
-    // (or the default).
+    // (which defaults to the original story behaviour when unset).
     let days = match env {
         SeasonMode::Random { days, .. } => days,
         _ => DEFAULT_SEASON_DAYS,
@@ -296,11 +297,6 @@ fn season_mode() -> SeasonMode {
         SeasonMode::Random { bag, .. } => SeasonMode::Random { days, bag },
         other => other,
     };
-    // Nothing chosen anywhere (no F10 choice, no `LARP_WEATHER_SEASON`): florida
-    // overhaul. An explicit `vanilla` / `story` (or an F10 vanilla) keeps the story's.
-    static ENV_SET: OnceLock<bool> = OnceLock::new();
-    let env_set = *ENV_SET.get_or_init(|| std::env::var("LARP_WEATHER_SEASON").is_ok_and(|v| !v.trim().is_empty()));
-    let env = if env_set { env } else { SeasonMode::Random { days, bag: SeasonBag::Florida } };
     match larp_hle::settings::weather_seasons() {
         Some(1) => SeasonMode::Story,
         Some(2) => SeasonMode::Random { days, bag: SeasonBag::Florida },
@@ -610,7 +606,7 @@ fn watchdog() -> &'static Mutex<WatchdogState> {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct DateTime {
+pub(super) struct DateTime {
     weekday: i32,
     day: i32,    // 1..=31
     month: i32,  // 0..=11
@@ -697,6 +693,58 @@ unsafe fn get<T: Copy>(addr: usize) -> T {
 /// `addr` must be writable for `T`.
 unsafe fn put<T>(addr: usize, value: T) {
     unsafe { (addr as *mut T).write_unaligned(value) }
+}
+
+/// Atomic 32-bit float load for globals shared with save callbacks (`time_offset`).
+///
+/// # Safety
+/// `addr` must point to live, readable memory for an `f32`.
+pub(super) unsafe fn get_f32_atomic(addr: usize) -> f32 {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU32>()) {
+        // SAFETY: aligned 4-byte global accessed atomically across threads.
+        f32::from_bits(unsafe { &*(addr as *const AtomicU32) }.load(Ordering::Acquire))
+    } else {
+        unsafe { get::<f32>(addr) }
+    }
+}
+
+/// Atomic 32-bit float store for globals shared with save callbacks (`time_offset`).
+///
+/// # Safety
+/// `addr` must point to live, writable memory for an `f32`.
+pub(super) unsafe fn put_f32_atomic(addr: usize, value: f32) {
+    if addr.is_multiple_of(core::mem::align_of::<AtomicU32>()) {
+        // SAFETY: aligned 4-byte global accessed atomically across threads.
+        unsafe { &*(addr as *const AtomicU32) }.store(value.to_bits(), Ordering::Release);
+    } else {
+        unsafe { put::<f32>(addr, value) };
+    }
+}
+
+/// Shifts `probe` forward by `day_off` days and `time_off` day-fraction without
+/// crossing back into 1969 before `1970-01-01`.
+///
+/// # Safety
+/// On the title's thread with a valid `DateTime`.
+pub(super) unsafe fn add_shifted_offset(t: &At, probe: &mut DateTime, day_off: i32, time_off: f32) {
+    unsafe {
+        if day_off != 0 {
+            t.add_days(probe, day_off);
+        }
+        let sec = if time_off.is_finite() { (time_off * 86_400.0).round() as i32 } else { 0 };
+        if sec != 0 {
+            let days_from_1970 = t.days_since_year(probe, 1970);
+            let day_sec = probe.hour * 3600 + probe.minute * 60 + probe.second;
+            if days_from_1970 > 0 || day_sec + sec >= 0 {
+                t.add_seconds(probe, sec);
+            } else {
+                probe.hour = 0;
+                probe.minute = 0;
+                probe.second = 0;
+                probe.ms = 0;
+            }
+        }
+    }
 }
 
 impl At {
@@ -1195,7 +1243,7 @@ extern "system" fn hook_get_prev_day_pattern(state: *const SeasonDayState) -> us
 /// Fix 3c: Align forecast/check queries with `time_offset`.
 extern "system" fn hook_eval_offset_hours(hours_ahead: f32, out: *mut WeatherEvalOut) {
     let t = at();
-    let time_off_hours = unsafe { get::<f32>(t.g(t.w.globals.time_offset)) } * 24.0;
+    let time_off_hours = unsafe { get_f32_atomic(t.g(t.w.globals.time_offset)) } * 24.0;
     let orig: extern "system" fn(f32, *mut WeatherEvalOut) =
         unsafe { std::mem::transmute(ORIG_EVAL_OFFSET_HOURS.load(Ordering::Acquire)) };
     orig(hours_ahead + time_off_hours, out);
@@ -1281,8 +1329,8 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
         }
 
         let day_off = get::<i32>(t.g(g.day_offset));
-        let time_off = get::<f32>(t.g(g.time_offset));
-        let time_off_sec = (time_off * 86_400.0) as i32;
+        let time_off = get_f32_atomic(t.g(g.time_offset));
+        let time_off_sec = if time_off.is_finite() { (time_off * 86_400.0).round() as i32 } else { 0 };
 
         let mut probe = cur_clock;
         t.add_seconds(&mut probe, (cur_scale * base_game_sec) as i32);
@@ -1357,6 +1405,7 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
         unsafe { std::mem::transmute(ORIG_WEATHER_CLOCK_LOAD.load(Ordering::Acquire)) };
     let ret = orig(save_buf);
     climate::on_load();
+    crate::rain::on_load();
     PENDING_SEASON_SYNC.store(true, Ordering::Release);
     if let Ok(mut wd) = watchdog().lock() {
         wd.lock_accum_sec = 0.0;
@@ -1434,9 +1483,8 @@ extern "system" fn hook_update_dynamic() {
             if clock_is_valid(&clk) {
                 let mut shifted = clk;
                 let day_off = get::<i32>(t.g(g.day_offset));
-                let time_off = get::<f32>(t.g(g.time_offset));
-                t.add_days(&mut shifted, day_off);
-                t.add_seconds(&mut shifted, (time_off * 86_400.0) as i32);
+                let time_off = get_f32_atomic(t.g(g.time_offset));
+                add_shifted_offset(t, &mut shifted, day_off, time_off);
                 let now_sec = i64::from(t.epoch_seconds(&shifted, 1970));
                 let hold64 = i64::from(hold);
                 if hold64 < now_sec || hold64 > now_sec + 86_400 {
@@ -1455,8 +1503,9 @@ extern "system" fn hook_update_dynamic() {
     if unsafe { weather_tables_ready(t) } {
         unsafe { climate::remap_types(t) };
     }
-    // The rain fix (`LARP_RAIN_FIX`) and the F10 weather line ride this hook.
-    crate::rain::tick();
+    // Apply the rain fix before reading `wet_level`; the F10 status line is
+    // refreshed after `climate::tick` so preview/hurricane changes show immediately.
+    crate::rain::tick_rain();
 
     unsafe {
         if !weather_tables_ready(t) {
@@ -1488,17 +1537,17 @@ extern "system" fn hook_update_dynamic() {
         let story_rank = query_story_min_rank(t);
         let story_min_rank = story_rank;
         let mode = season_mode();
+        let choice_changed = menu_choice_changed();
         let starts = if matches!(mode, SeasonMode::Story) {
             [-1i32; MAX_SUBSEASONS]
         } else {
             log_season_table_once(t, cur_ci, cur_si, story_rank);
             season_starts(t)
         };
-        // In-game day counted from 06:00, for the random season schedule.
+        // In-game day counted from 06:00 without ever passing a 1969 date to `days_since_year`.
         let weather_day = if matches!(mode, SeasonMode::Random { .. } | SeasonMode::Year { .. }) {
-            let mut shifted = clk;
-            t.add_seconds(&mut shifted, -SEASON_CHANGE_HOUR * 3600);
-            t.days_since_year(&shifted, 1970)
+            let base_day = t.days_since_year(&clk, 1970);
+            if clk.hour < SEASON_CHANGE_HOUR { base_day - 1 } else { base_day }
         } else {
             0
         };
@@ -1521,7 +1570,7 @@ extern "system" fn hook_update_dynamic() {
             SeasonMode::Fixed(r) => Some(r),
             SeasonMode::Random { days, bag } => season_plan().lock().ok().map(|mut plan| {
                 // A new season mode or a shuffle in F10: a new season at once.
-                if menu_choice_changed() {
+                if choice_changed {
                     plan.redraw();
                     tracing::info!("weather: season override: F10 mode change or shuffle, drawing a new season");
                 }
@@ -1635,11 +1684,12 @@ extern "system" fn hook_update_dynamic() {
                 // Season override (fixed or random): hold `want` exactly, in either
                 // direction, switching only in quiet free roam.
                 PENDING_SEASON_SYNC.store(false, Ordering::Release);
-                // At most one switch attempt every 10 s, so a switch the title
-                // refuses is not retried on every frame.
-                let attempt_ok = wd
-                    .last_override_sync_at
-                    .is_none_or(|t0| now.saturating_duration_since(t0) >= Duration::from_secs(10));
+                // At most one retry every 10 s if a switch fails, while explicit F10
+                // mode/shuffle changes apply immediately.
+                let attempt_ok = choice_changed
+                    || wd
+                        .last_override_sync_at
+                        .is_none_or(|t0| now.saturating_duration_since(t0) >= Duration::from_secs(10));
                 if want != cur_rank && freeroam_quiet && attempt_ok {
                     wd.last_override_sync_at = Some(now);
                     sync_target = Some(want);
@@ -1709,8 +1759,7 @@ extern "system" fn hook_update_dynamic() {
             let again = DIAG_AFTER_SWITCH.swap(false, Ordering::AcqRel);
             if again || LAST_DIAG_HOUR.swap(hour_key, Ordering::AcqRel) != hour_key {
                 let mut probe = clk;
-                t.add_days(&mut probe, get::<i32>(t.g(g.day_offset)));
-                t.add_seconds(&mut probe, (get::<f32>(t.g(g.time_offset)) * 86_400.0) as i32);
+                add_shifted_offset(t, &mut probe, get::<i32>(t.g(g.day_offset)), get_f32_atomic(t.g(g.time_offset)));
                 let mut sd = SeasonDayState::default();
                 let mut out = WeatherEvalOut::default();
                 t.eval_dynamic_at_date(&mut probe, &mut sd, &mut out);
@@ -1766,6 +1815,7 @@ extern "system" fn hook_update_dynamic() {
                 cur_rank,
             },
         );
+        crate::rain::refresh_status();
 
         if let Some(target_rank) = sync_target {
             sync_season_on_game_thread(t, target_rank);
@@ -1971,7 +2021,7 @@ pub fn install(blake3_hex: &str, base: usize) {
     ) {
         Ok(placed) => {
             // Publish `AT` ONLY after all 11 hooks succeed atomically.
-            let _ = AT.set(At { w, base });
+            let _ = AT.set(At { w, base, is_1021: crate::rain::is_target_build(blake3_hex) });
             tracing::info!("weather: dynamic weather & season fixes installed ({placed}/11 hooks)");
         }
         Err(why) => {

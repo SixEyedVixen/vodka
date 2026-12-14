@@ -135,7 +135,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
-            Target::WeatherSeasons => Some("setx value, else florida overhaul"),
+            Target::WeatherSeasons => Some("setx value, else vanilla"),
             Target::RainChance => Some("setx value, else 35%"),
             Target::RainFix => Some("launcher/setx value, else vanilla (off)"),
             Target::RainLength => Some("vanilla, x1"),

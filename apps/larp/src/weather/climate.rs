@@ -23,7 +23,10 @@
 
 use std::sync::Mutex;
 
-use super::{At, DateTime, SeasonDayState, WeatherEvalOut, clock_is_valid, get, get_active_preset_count, put};
+use super::{
+    At, DateTime, SeasonDayState, WeatherEvalOut, add_shifted_offset, clock_is_valid, get, get_active_preset_count,
+    get_f32_atomic, put, put_f32_atomic,
+};
 use crate::rain::Look;
 
 /// Shown in the F10 weather line.
@@ -58,6 +61,8 @@ struct Climate {
     own_offset: Option<f32>,
     /// What this wrote there last.
     offset_mine: Option<f32>,
+    /// Non-zero while a weather-clock save hook is serializing `own_offset`.
+    save_depth: u32,
     /// The hurricane on now (its weather type), and the day it is for.
     hurricane: Option<(i32, i32)>,
     hurricane_missing_warned: bool,
@@ -211,8 +216,7 @@ unsafe fn back_to_schedule(t: &At, clk: &DateTime, fade_sec: f32) -> u32 {
     unsafe {
         let g = &t.w.globals;
         let mut probe = *clk;
-        t.add_days(&mut probe, get::<i32>(t.g(g.day_offset)));
-        t.add_seconds(&mut probe, (get::<f32>(t.g(g.time_offset)) * 86_400.0) as i32);
+        add_shifted_offset(t, &mut probe, get::<i32>(t.g(g.day_offset)), get_f32_atomic(t.g(g.time_offset)));
         let mut sd = SeasonDayState::default();
         let mut out = WeatherEvalOut::default();
         t.eval_dynamic_at_date(&mut probe, &mut sd, &mut out);
@@ -225,6 +229,9 @@ unsafe fn back_to_schedule(t: &At, clk: &DateTime, fade_sec: f32) -> u32 {
 
 /// The minute scale for the day or night length.
 unsafe fn day_night(t: &At, now: &Now) {
+    if !t.is_1021 {
+        return;
+    }
     let (day, night) = larp_hle::settings::day_night_length();
     let length = if DAY_HOURS.contains(&now.clk.hour) { day } else { night };
     let want = 1.0 / length.clamp(0.25, 10.0);
@@ -257,10 +264,13 @@ unsafe fn day_night(t: &At, now: &Now) {
 unsafe fn longer_rain(t: &At, now: &Now) {
     let g = &t.w.globals;
     let addr = t.g(g.time_offset);
-    let cur = unsafe { get::<f32>(addr) };
     let length = larp_hle::settings::rain_length();
     let wet = unsafe { crate::rain::wet_level(t.base) }.unwrap_or(0.0);
     with(|c| {
+        if c.save_depth > 0 {
+            return;
+        }
+        let cur = unsafe { get_f32_atomic(addr) };
         // Anything other than our last value is the title's (or a script's): take it
         // as the schedule's own, and start over from there.
         if c.offset_mine.is_none_or(|m| m.to_bits() != cur.to_bits()) {
@@ -288,7 +298,7 @@ unsafe fn longer_rain(t: &At, now: &Now) {
         }
         let own = c.own_offset.unwrap_or(cur);
         let want = own - c.drift_sec / 86_400.0;
-        unsafe { put::<f32>(addr, want) };
+        unsafe { put_f32_atomic(addr, want) };
         c.offset_mine = Some(want);
         if before == 0.0 {
             tracing::info!(length, "weather: longer rain: holding the rain");
@@ -302,15 +312,19 @@ unsafe fn longer_rain(t: &At, now: &Now) {
 /// goes in, not ours. Returns what to put back after.
 ///
 /// # Safety
-/// On the title's thread, inside its save.
+/// Safe across concurrent title/save threads via [`CLIMATE`] and atomic `time_offset` access.
 pub(super) unsafe fn before_save(t: &At) -> Option<f32> {
     let addr = t.g(t.w.globals.time_offset);
     with(|c| {
+        c.save_depth = c.save_depth.saturating_add(1);
+        if c.save_depth != 1 {
+            return None;
+        }
         let mine = c.offset_mine?;
         let own = c.own_offset?;
-        let cur = unsafe { get::<f32>(addr) };
+        let cur = unsafe { get_f32_atomic(addr) };
         (cur.to_bits() == mine.to_bits()).then(|| {
-            unsafe { put::<f32>(addr, own) };
+            unsafe { put_f32_atomic(addr, own) };
             mine
         })
     })
@@ -321,19 +335,33 @@ pub(super) unsafe fn before_save(t: &At) -> Option<f32> {
 /// # Safety
 /// As [`before_save`].
 pub(super) unsafe fn after_save(t: &At, mine: Option<f32>) {
-    if let Some(mine) = mine {
-        unsafe { put::<f32>(t.g(t.w.globals.time_offset), mine) };
-    }
+    let addr = t.g(t.w.globals.time_offset);
+    with(|c| {
+        c.save_depth = c.save_depth.saturating_sub(1);
+        if c.save_depth != 0 {
+            return;
+        }
+        let Some(mine) = mine else { return };
+        if let (Some(active), Some(own)) = (c.offset_mine, c.own_offset)
+            && active.to_bits() == mine.to_bits()
+            && unsafe { get_f32_atomic(addr) }.to_bits() == own.to_bits()
+        {
+            unsafe { put_f32_atomic(addr, mine) };
+        }
+    });
 }
 
 /// A save was loaded: its offset and weather are the title's own.
 pub(super) fn on_load() {
     with(|c| {
+        c.scale_mine = None;
         c.offset_mine = None;
         c.own_offset = None;
         c.drift_sec = 0.0;
         c.last_clock = None;
         c.hurricane = None;
+        c.preview = None;
+        c.preview_list.clear();
     });
 }
 
