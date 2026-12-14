@@ -60,12 +60,24 @@ export interface LaunchOptions {
   vsync: boolean
   asyncCompute: boolean
   weatherFix: boolean
+  rainFix: boolean
   gpuCrashDiagnostics: boolean
   dsInput: 'auto' | 'native' | 'sdl'
   dsTriggers: boolean
   dsTriggerStrength: string
   dsLightbar: string
   dsHaptics: boolean
+  dsGyro: boolean
+  dsGyroActivation: string
+  dsGyroDriving: string
+  dsGyroSpace: string
+  dsGyroX: number | null
+  dsGyroY: number | null
+  dsGyroInvertY: boolean
+  dsGyroSmoothing: number | null
+  dsGyroTightening: number | null
+  dsGyroDeadzone: number | null
+  dsGyroAccel: number | null
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
