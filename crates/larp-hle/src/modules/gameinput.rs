@@ -504,11 +504,17 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
     let holding = larp_gpu::pipeline::holding_input();
     larp_gpu::framewarp::set_menu_locked(taken || holding);
     if taken {
+        gyro::set_world_paused(true);
         gyro::set_driving_seat(false);
+        gyro::set_weapon_held(false);
         (PadState::default(), Vec::new())
     } else {
         if gyro::enabled_from_env() {
-            gyro::set_driving_seat(!holding && crate::vehicle::in_driving_seat_for_gyro());
+            gyro::set_weapon_detection_ready(crate::vehicle::weapon_detection_ready_for_gyro());
+            let blocked = holding || crate::vehicle::world_blocked_for_gyro();
+            gyro::set_world_paused(blocked);
+            gyro::set_driving_seat(!blocked && crate::vehicle::in_driving_seat_for_gyro());
+            gyro::set_weapon_held(!blocked && crate::vehicle::holding_weapon_for_gyro());
         }
         if !holding {
             if larp_gpu::framewarp::active() {

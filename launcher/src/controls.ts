@@ -161,14 +161,21 @@ export const launchFields: LaunchFieldMeta[] = [
   },
   {
     key: 'dsGyro',
-    label: 'Gyroscope Aiming (Hold L2)',
-    description: 'Turn your controller (DualShock 4, DualSense, or SDL motion pad) while holding L2 on foot or as a passenger. Applies on next launch.',
+    label: 'Gyroscope Aiming',
+    description: 'Turn your controller (DualShock 4, DualSense, or SDL motion pad) to steer the camera. Applies on next launch.',
     control: 'toggle',
+  },
+  {
+    key: 'dsGyroActivation',
+    label: 'Gyro Activation',
+    description: 'When on-foot and passenger gyro aiming is active.',
+    control: 'select',
+    choices: [['l2_hold', 'Hold L2 (Aim)'], ['weapon', 'When Holding Weapon'], ['l2_or_weapon', 'Hold L2 or Weapon'], ['always_on', 'Always On']],
   },
   {
     key: 'dsGyroDriving',
     label: 'Driving Gyro',
-    description: 'How gyro activates when driving or piloting a vehicle (passengers stay on L2 hold).',
+    description: 'How gyro activates when driving or piloting a vehicle (passengers follow Gyro Activation).',
     control: 'select',
     choices: [['r3_toggle', 'R3 Toggle'], ['l2_hold', 'L2 Hold'], ['off', 'Off']],
   },
@@ -234,6 +241,16 @@ export const launchFields: LaunchFieldMeta[] = [
     max: 5,
     unit: '°/s',
     placeholder: '0.5',
+  },
+  {
+    key: 'dsGyroAccel',
+    label: 'Gyro Acceleration',
+    description: 'Boosts sensitivity during fast controller turns (1× keeps speed linear; higher values ramp up to that multiplier).',
+    control: 'decimal',
+    min: 1,
+    max: 4,
+    unit: '×',
+    placeholder: '1',
   },
   {
     key: 'ultrawide',
@@ -546,8 +563,8 @@ export const graphicsTabFields: string[] = [
 /** DualSense and motion controller options shown on the Controls page. */
 export const dualsenseFields: string[] = [
   'dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics',
-  'dsGyro', 'dsGyroDriving', 'dsGyroSpace', 'dsGyroX', 'dsGyroY',
-  'dsGyroInvertY', 'dsGyroSmoothing', 'dsGyroTightening', 'dsGyroDeadzone',
+  'dsGyro', 'dsGyroActivation', 'dsGyroDriving', 'dsGyroSpace', 'dsGyroX', 'dsGyroY',
+  'dsGyroInvertY', 'dsGyroSmoothing', 'dsGyroTightening', 'dsGyroDeadzone', 'dsGyroAccel',
 ]
 
 /** Post-processing & screen effect toggles shown under Graphics. */

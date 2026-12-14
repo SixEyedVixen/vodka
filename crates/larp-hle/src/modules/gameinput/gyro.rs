@@ -28,9 +28,15 @@ const STANDARD_GRAVITY: f32 = 9.80665;
 const DEFAULT_SMOOTHING_MS: f32 = 10.0;
 const DEFAULT_TIGHTENING_DPS: f32 = 3.0;
 const DEFAULT_DEADZONE_DPS: f32 = 0.5;
+const DEFAULT_ACCEL_MAX: f32 = 1.0;
+const DEFAULT_ACCEL_MIN_DPS: f32 = 5.0;
+const DEFAULT_ACCEL_MAX_DPS: f32 = 75.0;
 const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
 static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
+static WEAPON_HELD: AtomicBool = AtomicBool::new(false);
+static WEAPON_DETECTION_READY: AtomicBool = AtomicBool::new(false);
+static WORLD_PAUSED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn enabled_from_env() -> bool {
     std::env::var("LARP_DS_GYRO").as_deref() == Ok("1")
@@ -40,9 +46,55 @@ pub(crate) fn set_driving_seat(driving: bool) {
     DRIVING_SEAT.store(driving, Ordering::Release);
 }
 
-#[inline]
-fn current_driving_seat() -> bool {
-    DRIVING_SEAT.load(Ordering::Acquire)
+pub(crate) fn set_weapon_held(held: bool) {
+    WEAPON_HELD.store(held, Ordering::Release);
+}
+
+pub(crate) fn set_weapon_detection_ready(ready: bool) {
+    WEAPON_DETECTION_READY.store(ready, Ordering::Release);
+}
+
+pub(crate) fn set_world_paused(paused: bool) {
+    WORLD_PAUSED.store(paused, Ordering::Release);
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SampleContext {
+    pub in_driving_seat: bool,
+    pub weapon_held: bool,
+    pub weapon_detection_ready: bool,
+    pub paused: bool,
+}
+
+impl SampleContext {
+    fn from_globals() -> Self {
+        Self {
+            in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
+            weapon_held: WEAPON_HELD.load(Ordering::Acquire),
+            weapon_detection_ready: WEAPON_DETECTION_READY.load(Ordering::Acquire),
+            paused: WORLD_PAUSED.load(Ordering::Acquire),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActivationMode {
+    #[default]
+    L2Hold,
+    WeaponHeld,
+    L2OrWeapon,
+    AlwaysOn,
+}
+
+impl ActivationMode {
+    fn from_env(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or_default().to_ascii_lowercase().as_str() {
+            "weapon" | "weapon_held" | "armed" => Self::WeaponHeld,
+            "l2_or_weapon" | "l2_weapon" | "weapon_or_l2" | "aim_or_weapon" => Self::L2OrWeapon,
+            "always" | "always_on" | "on" => Self::AlwaysOn,
+            _ => Self::L2Hold,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +140,10 @@ pub struct Settings {
     pub smoothing_ms: f32,
     pub tightening_dps: f32,
     pub deadzone_dps: f32,
+    pub accel_max: f32,
+    pub accel_min_dps: f32,
+    pub accel_max_dps: f32,
+    pub activation: ActivationMode,
     pub space: GyroSpace,
     pub driving: DrivingMode,
     pub auto_calibrate: bool,
@@ -101,6 +157,10 @@ impl Default for Settings {
             smoothing_ms: DEFAULT_SMOOTHING_MS,
             tightening_dps: DEFAULT_TIGHTENING_DPS,
             deadzone_dps: DEFAULT_DEADZONE_DPS,
+            accel_max: DEFAULT_ACCEL_MAX,
+            accel_min_dps: DEFAULT_ACCEL_MIN_DPS,
+            accel_max_dps: DEFAULT_ACCEL_MAX_DPS,
+            activation: ActivationMode::L2Hold,
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
             auto_calibrate: true,
@@ -121,20 +181,22 @@ impl Settings {
                 .clamp(1, 300) as f32
                 / 100.0
         };
+        let env_f32 = |key: &str, default: f32, min: f32, max: f32| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(min, max)
+        };
         let invert = std::env::var("LARP_DS_GYRO_INVERT_Y").as_deref() == Ok("1");
         let smoothing_ms = parse_smoothing_ms(std::env::var("LARP_DS_GYRO_SMOOTHING").ok().as_deref());
-        let tightening_dps = std::env::var("LARP_DS_GYRO_TIGHTENING")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(DEFAULT_TIGHTENING_DPS)
-            .clamp(0.0, 20.0);
-        let deadzone_dps = std::env::var("LARP_DS_GYRO_DEADZONE")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(DEFAULT_DEADZONE_DPS)
-            .clamp(0.0, 5.0);
+        let tightening_dps = env_f32("LARP_DS_GYRO_TIGHTENING", DEFAULT_TIGHTENING_DPS, 0.0, 20.0);
+        let deadzone_dps = env_f32("LARP_DS_GYRO_DEADZONE", DEFAULT_DEADZONE_DPS, 0.0, 5.0);
+        let accel_max = env_f32("LARP_DS_GYRO_ACCEL", DEFAULT_ACCEL_MAX, 1.0, 4.0);
+        let accel_min_dps = env_f32("LARP_DS_GYRO_ACCEL_MIN", DEFAULT_ACCEL_MIN_DPS, 0.0, 100.0);
+        let accel_max_dps = env_f32("LARP_DS_GYRO_ACCEL_MAX", DEFAULT_ACCEL_MAX_DPS, 0.0, 300.0);
+        let activation = ActivationMode::from_env(std::env::var("LARP_DS_GYRO_ACTIVATION").ok().as_deref());
         let space = GyroSpace::from_env(std::env::var("LARP_DS_GYRO_SPACE").ok().as_deref());
         let driving = DrivingMode::from_env(std::env::var("LARP_DS_GYRO_DRIVING").ok().as_deref());
         let auto_calibrate = std::env::var("LARP_DS_GYRO_AUTOCAL").as_deref() != Ok("0");
@@ -144,10 +206,27 @@ impl Settings {
             smoothing_ms,
             tightening_dps,
             deadzone_dps,
+            accel_max,
+            accel_min_dps,
+            accel_max_dps,
+            activation,
             space,
             driving,
             auto_calibrate,
         })
+    }
+
+    #[inline]
+    fn accel_scale(self, speed_dps: f32) -> f32 {
+        if !speed_dps.is_finite() || self.accel_max <= 1.0 || speed_dps <= self.accel_min_dps {
+            return 1.0;
+        }
+        let span = self.accel_max_dps - self.accel_min_dps;
+        if span <= 1e-3 {
+            return self.accel_max;
+        }
+        let t = ((speed_dps - self.accel_min_dps) / span).clamp(0.0, 1.0);
+        1.0 + t * (self.accel_max - 1.0)
     }
 }
 
@@ -534,9 +613,12 @@ impl Tracker {
                 smoothing_ms,
                 tightening_dps: 0.0,
                 deadzone_dps: 0.0,
+                accel_max: 1.0,
+                activation: ActivationMode::L2Hold,
                 space: GyroSpace::Local,
                 driving: DrivingMode::L2Hold,
                 auto_calibrate: false,
+                ..Settings::default()
             },
         )
     }
@@ -565,7 +647,7 @@ impl Tracker {
     }
 
     /// Reads one Sony HID input report (DualSense USB `0x01`/BT `0x31`, or
-    /// DualShock 4 USB `0x01`/BT `0x11`), using the global driving-seat state.
+    /// DualShock 4 USB `0x01`/BT `0x11`), using global game context.
     pub fn sample_sony(
         &mut self,
         pad: Sony,
@@ -575,17 +657,10 @@ impl Tracker {
         buttons: u32,
         now: Instant,
     ) -> Option<Motion> {
-        self.sample_sony_at_seat(
-            pad,
-            data,
-            bluetooth,
-            l2,
-            buttons,
-            current_driving_seat(),
-            now,
-        )
+        self.sample_sony_with_context(pad, data, bluetooth, l2, buttons, SampleContext::from_globals(), now)
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn sample_sony_at_seat(
         &mut self,
@@ -595,6 +670,31 @@ impl Tracker {
         l2: f32,
         buttons: u32,
         in_driving_seat: bool,
+        now: Instant,
+    ) -> Option<Motion> {
+        self.sample_sony_with_context(
+            pad,
+            data,
+            bluetooth,
+            l2,
+            buttons,
+            SampleContext {
+                in_driving_seat,
+                ..SampleContext::default()
+            },
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_sony_with_context(
+        &mut self,
+        pad: Sony,
+        data: &[u8],
+        bluetooth: bool,
+        l2: f32,
+        buttons: u32,
+        ctx: SampleContext,
         now: Instant,
     ) -> Option<Motion> {
         let Some((gyro_off, accel_off, tick, ts_kind)) = sony_sensor_layout(pad, data, bluetooth) else {
@@ -614,7 +714,7 @@ impl Tracker {
             self.cal.accel[1].rate(signed(data, accel_off + 2)),
             self.cal.accel[2].rate(signed(data, accel_off + 4)),
         ];
-        self.process_sample(raw_gyro, Some(raw_accel), dt_step, l2, buttons, in_driving_seat, now)
+        self.process_sample(raw_gyro, Some(raw_accel), dt_step, l2, buttons, ctx, now)
     }
 
     /// Reads one pre-calibrated SDL3 sensor sample (`gyro_rad_s` in rad/s,
@@ -641,6 +741,28 @@ impl Tracker {
         sensor_ns: u64,
         l2: f32,
         buttons: u32,
+        now: Instant,
+    ) -> Option<Motion> {
+        self.sample_sdl_with_context(
+            gyro_rad_s,
+            accel_mps2,
+            sensor_ns,
+            l2,
+            buttons,
+            SampleContext::from_globals(),
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_sdl_with_context(
+        &mut self,
+        gyro_rad_s: [f32; 3],
+        accel_mps2: Option<[f32; 3]>,
+        sensor_ns: u64,
+        l2: f32,
+        buttons: u32,
+        ctx: SampleContext,
         now: Instant,
     ) -> Option<Motion> {
         let host_dt = self
@@ -686,7 +808,7 @@ impl Tracker {
             dt_step,
             l2,
             buttons,
-            current_driving_seat(),
+            ctx,
             now,
         )
     }
@@ -740,18 +862,48 @@ impl Tracker {
         dt
     }
 
-    fn update_activation(&mut self, l2: f32, buttons: u32, in_driving_seat: bool, now: Instant) -> bool {
+    fn l2_held(&self, l2: f32, now: Instant) -> bool {
+        let was_active = self
+            .last_active
+            .is_some_and(|t| now.saturating_duration_since(t) < MAX_AGE);
+        let threshold = if was_active { STOP_L2 } else { START_L2 };
+        l2 >= threshold
+    }
+
+    fn update_activation(&mut self, l2: f32, buttons: u32, ctx: SampleContext, now: Instant) -> bool {
         let r3_down = buttons & RIGHT_STICK != 0;
         let r3_rising = r3_down && !self.prev_r3_down;
         self.prev_r3_down = r3_down;
 
-        if !in_driving_seat {
+        if !ctx.in_driving_seat {
             self.driving_toggle_on = false;
-            let was_active = self
-                .last_active
-                .is_some_and(|t| now.saturating_duration_since(t) < MAX_AGE);
-            let threshold = if was_active { STOP_L2 } else { START_L2 };
-            return l2 >= threshold;
+        }
+        if ctx.paused {
+            return false;
+        }
+
+        if matches!(self.settings.activation, ActivationMode::WeaponHeld | ActivationMode::L2OrWeapon)
+            && ctx.weapon_detection_ready
+            && ctx.weapon_held
+        {
+            return true;
+        }
+
+        if !ctx.in_driving_seat {
+            return match self.settings.activation {
+                ActivationMode::L2Hold => self.l2_held(l2, now),
+                ActivationMode::WeaponHeld => {
+                    if ctx.weapon_detection_ready {
+                        ctx.weapon_held
+                    } else {
+                        self.l2_held(l2, now)
+                    }
+                }
+                ActivationMode::L2OrWeapon => {
+                    (ctx.weapon_detection_ready && ctx.weapon_held) || self.l2_held(l2, now)
+                }
+                ActivationMode::AlwaysOn => true,
+            };
         }
 
         match self.settings.driving {
@@ -761,11 +913,7 @@ impl Tracker {
             }
             DrivingMode::L2Hold => {
                 self.driving_toggle_on = false;
-                let was_active = self
-                    .last_active
-                    .is_some_and(|t| now.saturating_duration_since(t) < MAX_AGE);
-                let threshold = if was_active { STOP_L2 } else { START_L2 };
-                l2 >= threshold
+                self.l2_held(l2, now)
             }
             DrivingMode::R3Toggle => {
                 if r3_rising {
@@ -784,13 +932,13 @@ impl Tracker {
         step_dt: Option<Duration>,
         l2: f32,
         buttons: u32,
-        in_driving_seat: bool,
+        ctx: SampleContext,
         now: Instant,
     ) -> Option<Motion> {
         let sensor_dt_s = step_dt.unwrap_or_default().as_secs_f32();
-        let active = self.update_activation(l2, buttons, in_driving_seat, now);
+        let active = self.update_activation(l2, buttons, ctx, now);
         // Only learn rest bias while gyro aiming is inactive so steady, slow pans
-        // (< 3 deg/s while holding L2 or R3) can never be learned as sensor bias.
+        // (< 3 deg/s while active) can never be learned as sensor bias.
         if self.settings.auto_calibrate && !active && sensor_dt_s > 0.0 {
             self.stillness.update(raw_gyro_dps, accel_g, sensor_dt_s);
         } else {
@@ -862,7 +1010,10 @@ impl Tracker {
                 x *= s;
                 y *= s;
             }
-            let scale = active_dt.unwrap_or_default().as_secs_f32() * (std::f32::consts::PI / 180.0);
+            let accel = self.settings.accel_scale(x.hypot(y));
+            let scale = active_dt.unwrap_or_default().as_secs_f32()
+                * (std::f32::consts::PI / 180.0)
+                * accel;
             return Some(Motion {
                 at: now,
                 x: 0.0,
@@ -881,7 +1032,8 @@ impl Tracker {
             y *= s;
         }
         let filtered_speed = x.hypot(y).max(1e-6);
-        let scale = (filtered_speed - min_dps).max(0.0) / filtered_speed / FULL_SCALE_DPS;
+        let accel = self.settings.accel_scale(filtered_speed);
+        let scale = (filtered_speed - min_dps).max(0.0) / filtered_speed / FULL_SCALE_DPS * accel;
         let (x, y) = (x * self.settings.gain_x * scale, y * self.settings.gain_y * scale);
         let radius = x.hypot(y);
         if radius <= 1e-6 {
@@ -1379,5 +1531,161 @@ mod tests {
             .unwrap();
         // Speed 2.0 deg/s with tightening 4.0 -> 0.5x scale -> effective 1.0 deg/s over 10 ms = 0.01 deg
         assert!((tightened.drain(t2)[0].to_degrees() - 0.01).abs() < 1e-4);
+    }
+
+    #[test]
+    fn acceleration_ramps_linearly_and_preserves_diagonal_direction() {
+        let mut pad = Tracker::with_settings(
+            ImuCalibration::default(),
+            Settings {
+                smoothing_ms: 0.0,
+                tightening_dps: 0.0,
+                deadzone_dps: 0.0,
+                accel_max: 3.0,
+                accel_min_dps: 10.0,
+                accel_max_dps: 50.0,
+                activation: ActivationMode::AlwaysOn,
+                space: GyroSpace::Local,
+                driving: DrivingMode::Off,
+                auto_calibrate: false,
+                ..Settings::default()
+            },
+        );
+        pad.use_native_look();
+        assert_eq!(pad.settings.accel_scale(0.0), 1.0);
+        assert_eq!(pad.settings.accel_scale(10.0), 1.0);
+        assert!((pad.settings.accel_scale(30.0) - 2.0).abs() < 1e-5);
+        assert!((pad.settings.accel_scale(90.0) - 3.0).abs() < 1e-5);
+
+        let t0 = Instant::now();
+        let _ = pad.sample_sdl_with_context([0.0; 3], None, 1_000_000, 0.0, 0, SampleContext::default(), t0);
+
+        // Slow turn (<= 10 deg/s): 1.0x gain -> 0.08 deg over 10 ms.
+        let t1 = t0 + Duration::from_millis(10);
+        let mut slow = pad
+            .sample_sdl_with_context(
+                [0.0, -(8.0_f32).to_radians(), 0.0],
+                None,
+                11_000_000,
+                0.0,
+                0,
+                SampleContext::default(),
+                t1,
+            )
+            .unwrap();
+        assert!((slow.drain(t1)[0].to_degrees() - 0.08).abs() < 1e-5);
+
+        // Midpoint speed = 30 deg/s (24 yaw, 18 pitch -> 3-4-5 triangle) -> 2.0x accel -> diagonal ratio 4:3 preserved.
+        let t2 = t1 + Duration::from_millis(10);
+        let mut mid = pad
+            .sample_sdl_with_context(
+                [(18.0_f32).to_radians(), -(24.0_f32).to_radians(), 0.0],
+                None,
+                21_000_000,
+                0.0,
+                0,
+                SampleContext::default(),
+                t2,
+            )
+            .unwrap();
+        let [dx, dy] = mid.drain(t2);
+        assert!((dx.to_degrees() - 0.48).abs() < 1e-4);
+        assert!((dy.to_degrees() - 0.36).abs() < 1e-4);
+
+        // Fast flick (>= 50 deg/s) clamps at 3.0x accel -> 60 * 3.0 * 0.01 = 1.8 deg.
+        let t3 = t2 + Duration::from_millis(10);
+        let mut fast = pad
+            .sample_sdl_with_context(
+                [0.0, -(60.0_f32).to_radians(), 0.0],
+                None,
+                31_000_000,
+                0.0,
+                0,
+                SampleContext::default(),
+                t3,
+            )
+            .unwrap();
+        assert!((fast.drain(t3)[0].to_degrees() - 1.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn always_on_and_weapon_held_activation_respect_pauses_and_driving() {
+        let now = Instant::now();
+        let data = dualsense_usb(0, -160);
+
+        let mut always = Tracker::with_settings(
+            ImuCalibration::default(),
+            Settings {
+                smoothing_ms: 0.0,
+                tightening_dps: 0.0,
+                deadzone_dps: 0.0,
+                activation: ActivationMode::AlwaysOn,
+                space: GyroSpace::Local,
+                driving: DrivingMode::R3Toggle,
+                auto_calibrate: true,
+                ..Settings::default()
+            },
+        );
+        always.use_native_look();
+        // On foot without L2: active.
+        assert!(always.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext::default(), now).is_some());
+        // Driving seat still follows DrivingMode (R3 toggle off -> inactive).
+        assert!(always.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, ..SampleContext::default() }, now + Duration::from_millis(4)).is_none());
+        // Toggle R3 on, then pause: gyro suspends while driving toggle survives pause.
+        assert!(always.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, RIGHT_STICK, SampleContext { in_driving_seat: true, ..SampleContext::default() }, now + Duration::from_millis(8)).is_some());
+        assert!(always.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, paused: true, ..SampleContext::default() }, now + Duration::from_millis(12)).is_none());
+        assert!(always.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, paused: false, ..SampleContext::default() }, now + Duration::from_millis(16)).is_some());
+
+        let mut weapon = Tracker::with_settings(
+            ImuCalibration::default(),
+            Settings {
+                smoothing_ms: 0.0,
+                tightening_dps: 0.0,
+                deadzone_dps: 0.0,
+                activation: ActivationMode::WeaponHeld,
+                space: GyroSpace::Local,
+                driving: DrivingMode::Off,
+                auto_calibrate: false,
+                ..Settings::default()
+            },
+        );
+        weapon.use_native_look();
+        let ready = SampleContext { weapon_detection_ready: true, ..SampleContext::default() };
+        // Unarmed (even while holding L2): off.
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 1.0, 0, ready, now).is_none());
+        // Holding weapon (without L2): on.
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { weapon_held: true, ..ready }, now + Duration::from_millis(4)).is_some());
+        // Holding weapon while driving (even with DrivingMode::Off): on; holstering while driving drops back to DrivingMode.
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, weapon_held: true, ..ready }, now + Duration::from_millis(6)).is_some());
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, weapon_held: false, ..ready }, now + Duration::from_millis(7)).is_none());
+        // Weapon paused (menu/wheel): off.
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { weapon_held: true, paused: true, ..ready }, now + Duration::from_millis(8)).is_none());
+        // Unsupported build (!weapon_detection_ready): falls back gracefully to L2 hold.
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext::default(), now + Duration::from_millis(12)).is_none());
+        assert!(weapon.sample_sony_with_context(Sony::DualSense, &data, false, 1.0, 0, SampleContext::default(), now + Duration::from_millis(16)).is_some());
+
+        let mut l2_or_weapon = Tracker::with_settings(
+            ImuCalibration::default(),
+            Settings {
+                smoothing_ms: 0.0,
+                tightening_dps: 0.0,
+                deadzone_dps: 0.0,
+                activation: ActivationMode::L2OrWeapon,
+                space: GyroSpace::Local,
+                driving: DrivingMode::Off,
+                auto_calibrate: false,
+                ..Settings::default()
+            },
+        );
+        l2_or_weapon.use_native_look();
+        // On foot unarmed without L2: off.
+        assert!(l2_or_weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, ready, now).is_none());
+        // On foot unarmed WITH L2: on.
+        assert!(l2_or_weapon.sample_sony_with_context(Sony::DualSense, &data, false, 1.0, 0, ready, now + Duration::from_millis(4)).is_some());
+        // Holding weapon without L2 (on foot and while driving): on.
+        assert!(l2_or_weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { weapon_held: true, ..ready }, now + Duration::from_millis(8)).is_some());
+        assert!(l2_or_weapon.sample_sony_with_context(Sony::DualSense, &data, false, 0.0, 0, SampleContext { in_driving_seat: true, weapon_held: true, ..ready }, now + Duration::from_millis(12)).is_some());
+        // Unarmed driving with L2 held stays off when DrivingMode::Off (brake doesn't trigger gyro).
+        assert!(l2_or_weapon.sample_sony_with_context(Sony::DualSense, &data, false, 1.0, 0, SampleContext { in_driving_seat: true, ..ready }, now + Duration::from_millis(16)).is_none());
     }
 }
