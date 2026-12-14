@@ -67,6 +67,7 @@ export interface LaunchOptions {
   dsLightbar: string
   dsHaptics: boolean
   dsGyro: boolean
+  dsGyroActivation: string
   dsGyroDriving: string
   dsGyroSpace: string
   dsGyroX: number | null
@@ -75,6 +76,7 @@ export interface LaunchOptions {
   dsGyroSmoothing: number | null
   dsGyroTightening: number | null
   dsGyroDeadzone: number | null
+  dsGyroAccel: number | null
   dstorageCacheGb: number | null
   useMfgUnlocker: boolean
   mfgUnlocker: string
