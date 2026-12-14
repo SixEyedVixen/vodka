@@ -162,8 +162,22 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'dsGyro',
     label: 'Gyroscope Aiming (Hold L2)',
-    description: 'Turn your DualSense while holding L2 to move the camera, including when driving. Applies on next launch.',
+    description: 'Turn your controller (DualShock 4, DualSense, or SDL motion pad) while holding L2 on foot or as a passenger. Applies on next launch.',
     control: 'toggle',
+  },
+  {
+    key: 'dsGyroDriving',
+    label: 'Driving Gyro',
+    description: 'How gyro activates when driving or piloting a vehicle (passengers stay on L2 hold).',
+    control: 'select',
+    choices: [['r3_toggle', 'R3 Toggle'], ['l2_hold', 'L2 Hold'], ['off', 'Off']],
+  },
+  {
+    key: 'dsGyroSpace',
+    label: 'Gyro Space',
+    description: 'Player Space turns around gravity with local pitch; World Space projects both axes; Local uses raw controller axes.',
+    control: 'select',
+    choices: [['player', 'Player Space'], ['world', 'World Space'], ['local', 'Local Pad']],
   },
   {
     key: 'dsGyroX',
@@ -194,9 +208,32 @@ export const launchFields: LaunchFieldMeta[] = [
   {
     key: 'dsGyroSmoothing',
     label: 'Gyro Smoothing',
-    description: 'Higher smoothing reduces jitter and adds a small delay.',
-    control: 'select',
-    choices: [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']],
+    description: 'Smoothing window in milliseconds. Higher values reduce jitter and add slight delay.',
+    control: 'integer',
+    min: 0,
+    max: 50,
+    unit: 'ms',
+    placeholder: '10',
+  },
+  {
+    key: 'dsGyroTightening',
+    label: 'Small Movement Stabilization',
+    description: 'Gently softens slow hand tremor below this angular speed without locking small aims.',
+    control: 'decimal',
+    min: 0,
+    max: 20,
+    unit: '°/s',
+    placeholder: '3',
+  },
+  {
+    key: 'dsGyroDeadzone',
+    label: 'Gyro Speed Deadzone',
+    description: 'Stops camera motion at or below this angular speed.',
+    control: 'decimal',
+    min: 0,
+    max: 5,
+    unit: '°/s',
+    placeholder: '0.5',
   },
   {
     key: 'ultrawide',
@@ -506,10 +543,11 @@ export const graphicsTabFields: string[] = [
   'hidePipelineBanner',
 ]
 
-/** DualSense options shown on the Controls page. */
+/** DualSense and motion controller options shown on the Controls page. */
 export const dualsenseFields: string[] = [
   'dsInput', 'dsTriggers', 'dsTriggerStrength', 'dsLightbar', 'dsHaptics',
-  'dsGyro', 'dsGyroX', 'dsGyroY', 'dsGyroInvertY', 'dsGyroSmoothing',
+  'dsGyro', 'dsGyroDriving', 'dsGyroSpace', 'dsGyroX', 'dsGyroY',
+  'dsGyroInvertY', 'dsGyroSmoothing', 'dsGyroTightening', 'dsGyroDeadzone',
 ]
 
 /** Post-processing & screen effect toggles shown under Graphics. */
