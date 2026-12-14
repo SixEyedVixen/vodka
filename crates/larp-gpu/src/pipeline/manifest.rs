@@ -188,7 +188,12 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LATEWARP_PATH",
 ];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
+const RUNTIME_ONLY_PREFIXES: [&str; 4] = [
+    "LARP_PRELOAD_",
+    "LARP_LOG_",
+    "LARP_FRAME_WARP",
+    "LARP_DS_GYRO",
+];
 
 /// `LARP_WARM_MANIFEST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -881,6 +886,10 @@ mod tests {
             "LARP_CAPTURE_FRAMES",
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
+            "LARP_DS_TRIGGERS", "LARP_DS_HAPTICS", "LARP_DS_SDL",
+            "LARP_DS_GYRO", "LARP_DS_GYRO_DRIVING", "LARP_DS_GYRO_SPACE",
+            "LARP_DS_GYRO_X", "LARP_DS_GYRO_Y", "LARP_DS_GYRO_INVERT_Y",
+            "LARP_DS_GYRO_SMOOTHING", "LARP_DS_GYRO_TIGHTENING", "LARP_DS_GYRO_DEADZONE",
             "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));

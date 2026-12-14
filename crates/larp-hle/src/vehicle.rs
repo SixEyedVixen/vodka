@@ -227,20 +227,27 @@ pub fn set_keyboard_driving(on: bool) {
 }
 
 /// Installs vehicle seat + auto-center support when MnK (`bindings.ini`) is on
-/// and the image is build 1.0.2.1 (`blake3_hex`). Call before the title runs.
+/// or stores `BASE` for read-only seat detection when gyro is enabled, on build
+/// 1.0.2.1 (`blake3_hex`). Call before the title runs.
 pub fn install_for(blake3_hex: &str, base: usize) {
-    let Some(cfg) = crate::modules::gameinput::mnk::vehicle_settings() else {
-        return;
-    };
-    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
-        tracing::warn!(
-            "vehicle controls: not for this build, keyboard driving and auto-center stay off"
-        );
+    let cfg = crate::modules::gameinput::mnk::vehicle_settings();
+    let gyro = crate::modules::gameinput::gyro_enabled();
+    if cfg.is_none() && !gyro {
         return;
     }
-    // Always record `BASE` and install the auto-center hook when `bindings.ini` is
-    // active so `KeyboardDriving` and `VehicleAutoCenter` toggle 100% live in F10.
+    if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
+        if cfg.is_some() {
+            tracing::warn!(
+                "vehicle controls: not for this build, keyboard driving and auto-center stay off"
+            );
+        }
+        return;
+    }
+    // Always record `BASE` so `seat()` / `in_driving_seat_for_gyro()` works cleanly even when M&K is off.
     BASE.store(base, Ordering::Release);
+    let Some(cfg) = cfg else {
+        return;
+    };
     AUTO_CENTER_MODE.store(cfg.auto_center as u8, Ordering::Release);
     if cfg.keyboard_driving {
         KEYBOARD_DRIVING.store(true, Ordering::Relaxed);
@@ -437,6 +444,17 @@ pub fn seat() -> Seat {
         );
     }
     seat
+}
+
+#[inline]
+pub(crate) fn is_driving_seat_for_gyro(seat: Seat) -> bool {
+    matches!(seat, Seat::Driver | Seat::BoatDriver | Seat::AircraftPilot)
+}
+
+/// Whether the local player is in a driving/piloting seat (`Driver`,
+/// `BoatDriver`, or `AircraftPilot`; wheelchairs and passengers stay `Seat::Passenger`).
+pub(crate) fn in_driving_seat_for_gyro() -> bool {
+    is_driving_seat_for_gyro(seat())
 }
 
 unsafe fn director_rendering(dir: u64, dominant: u64) -> bool {
@@ -944,5 +962,14 @@ mod tests {
             pools[VEH_COMP_TAGS * 2 + 1] = VEH_TAGS_BITSET_OFF + 4;
             assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
         }
+    }
+
+    #[test]
+    fn gyro_driving_check_excludes_passengers_and_on_foot() {
+        assert!(is_driving_seat_for_gyro(Seat::Driver));
+        assert!(is_driving_seat_for_gyro(Seat::BoatDriver));
+        assert!(is_driving_seat_for_gyro(Seat::AircraftPilot));
+        assert!(!is_driving_seat_for_gyro(Seat::Passenger));
+        assert!(!is_driving_seat_for_gyro(Seat::None));
     }
 }
