@@ -614,7 +614,12 @@ export const upscalingTabFields: string[] = [
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
-export const gameTabLaunchFields: string[] = ['gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix']
+export const gameTabLaunchFields: string[] = [
+  'gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix',
+  'weather_seasons', 'season_days', 'shuffle_season', 'rain_chance', 'rain_length',
+  'hurricanes', 'fog', 'clouds', 'wet_season_rain', 'weather_preview',
+  'day_length', 'night_length', 'season_spring_2', 'season_summer_2',
+]
 export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir', 'cacheDir', 'bindings']
 
 /** Advanced tuning fields moved cleanly out of everyday tabs. */

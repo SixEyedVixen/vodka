@@ -11,6 +11,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use larp_game::hooks::{Weather, WeatherGlobals};
 
@@ -33,6 +34,58 @@ const PRESET_RAIN: usize = 0x18;
 /// The cycle's types start here; below are the base types (by their own name).
 const FIRST_CYCLE_TYPE: usize = 17;
 const MAX_TYPES: u32 = 512;
+
+/// How often the F10 status line refreshes.
+const STATUS_EVERY: Duration = Duration::from_millis(250);
+/// Width of the F10 panel weather readout line in characters.
+const LINE_WIDTH: usize = 72;
+
+const SEASONS: [&str; 8] = [
+    "Winter 1", "Winter 2", "Spring 1", "Spring 2", "Summer 1", "Summer 2", "Autumn 1", "Autumn 2",
+];
+
+const NAMES: &[(&str, &str)] = &[
+    ("extrasunny", "Extra sunny"), ("sunny", "Sunny"), ("clear", "Clear"), ("clearing", "Clearing"),
+    ("haze", "Haze"), ("smog", "Smog"), ("misty", "Misty"), ("mist", "Mist"), ("fog", "Fog"), ("foggy", "Foggy"),
+    ("scatteredclouds", "Scattered clouds"), ("scattered_clouds", "Scattered clouds"), ("clouds", "Clouds"), ("cloudy", "Cloudy"),
+    ("overcast_light", "Light overcast"), ("overcast", "Overcast"), ("overcastdark", "Dark overcast"),
+    ("windy", "Windy"), ("wind", "Wind"), ("dust", "Dust"), ("sandstorm", "Sandstorm"),
+    ("drizzle", "Drizzle"), ("shower", "Shower"), ("showers", "Showers"), ("rain", "Rain"),
+    ("heavyrain", "Heavy rain"), ("heavy_rain", "Heavy rain"), ("thunder", "Thunder"), ("storm", "Storm"),
+    ("thunderstorm", "Thunderstorm"), ("thunder_storm", "Thunderstorm"), ("thunderlightning", "Thunder & lightning"),
+    ("tropicalstorm", "Tropical storm"), ("tropical_storm", "Tropical storm"), ("hurricane", "Hurricane"),
+    ("hail", "Hail"), ("frost", "Frost"), ("cold", "Cold"), ("snowlight", "Light snow"), ("light_snow", "Light snow"),
+    ("snow", "Snow"), ("heavy_snow", "Heavy snow"), ("blizzard", "Blizzard"), ("xmas", "Christmas snow"),
+    ("leaves", "Leaves"), ("heatwave", "Heat wave"), ("hot", "Hot"), ("halloween", "Halloween"), ("neutral", "Neutral"),
+];
+
+const SEEN_KINDS: &[(u32, &str)] = &[
+    (0xF5A8_7B65, "Pastel sky"),
+    (0xD978_B73F, "Partly cloudy"),
+    (0xE772_2212, "Fair"),
+];
+
+fn joaat(name: &str) -> u32 {
+    let mut h: u32 = 0;
+    for b in name.bytes() {
+        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+fn name_of_hash(hash: u32) -> Option<&'static str> {
+    static BY_HASH: OnceLock<std::collections::HashMap<u32, &'static str>> = OnceLock::new();
+    BY_HASH
+        .get_or_init(|| {
+            NAMES.iter().map(|&(key, shown)| (joaat(key), shown)).chain(SEEN_KINDS.iter().copied()).collect()
+        })
+        .get(&hash)
+        .copied()
+}
 
 const RAINY_BASE_TYPES: [usize; 5] = [7, 8, 10, 11, 12];
 
@@ -433,6 +486,8 @@ struct State {
     // Root pointers (`WEATHER_TYPES_PTR`, `atmos_preset_mgr_ptr`) for `mapped_cache` invalidation.
     last_roots: (usize, usize),
     mapped_cache: MappedCache,
+    last_status: Option<Instant>,
+    status: String,
 }
 
 impl State {
@@ -546,6 +601,8 @@ struct Site {
     base: usize,
     globals: WeatherGlobals,
     default_on: bool,
+    status_on: bool,
+    weather_hooked: bool,
 }
 
 static SITE: OnceLock<Site> = OnceLock::new();
@@ -556,6 +613,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     logged_active: None,
     last_roots: (0, 0),
     mapped_cache: MappedCache::new(),
+    last_status: None,
+    status: String::new(),
 });
 static ORIG_UPDATE_DYNAMIC: AtomicUsize = AtomicUsize::new(0);
 
@@ -579,6 +638,8 @@ fn valid_image(base: usize, size: usize, w: &Weather) -> bool {
         (g.atmos_preset_mgr_ptr, 8),
         (g.force_type_idx, 4),
         (g.override_type_idx, 4),
+        (g.active_cycle_idx, 4),
+        (g.active_season_idx, 4),
     ];
     let f = w.update_dynamic;
     base >= 0x10000
@@ -649,14 +710,30 @@ impl Site {
     }
 }
 
+fn refresh_roots(base: usize, atmos_rva: Option<usize>, state: &mut State) -> Option<Types> {
+    // SAFETY: caller ensures `base` globals were validated (`valid_image`) and this runs on the weather thread.
+    unsafe {
+        let raw_table = pointer(base + WEATHER_TYPES_PTR);
+        let raw_mgr = atmos_rva.map_or(0, |rva| pointer(base + rva));
+        if raw_table == 0 || (raw_table, raw_mgr) != state.last_roots {
+            state.mapped_cache.clear();
+            state.last_roots = (raw_table, raw_mgr);
+        }
+        Types::checked_with(
+            raw_table,
+            word(base + WEATHER_TYPE_COUNT),
+            &mut state.mapped_cache,
+        )
+    }
+}
+
+/// Applies the rain fix (presets and falling rain) without updating the F10 status line.
+///
 /// # Safety
 /// Call only synchronously on the title's weather thread immediately after the
-/// dynamic weather update, while the title owns and keeps the active records live.
-/// `STATE` serializes only Rust-side bookkeeping, not foreign game writers.
-pub(crate) unsafe fn tick() {
-    let Some(site) = SITE.get() else { return };
+/// dynamic weather update.
+unsafe fn tick_rain_inner(site: &Site, state: &mut State) {
     let enabled = larp_hle::settings::rain_fix().unwrap_or(site.default_on);
-    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled && state.fx.is_none() && state.patches == [None; 2] {
         return;
     }
@@ -664,17 +741,7 @@ pub(crate) unsafe fn tick() {
     // at install. Only this tick holds references into the live weather table.
     unsafe {
         let base = site.base;
-        let raw_table = pointer(base + WEATHER_TYPES_PTR);
-        let raw_mgr = pointer(base + site.globals.atmos_preset_mgr_ptr);
-        if raw_table == 0 || (raw_table, raw_mgr) != state.last_roots {
-            state.mapped_cache.clear();
-            state.last_roots = (raw_table, raw_mgr);
-        }
-        let types = Types::checked_with(
-            raw_table,
-            word(base + WEATHER_TYPE_COUNT),
-            &mut state.mapped_cache,
-        );
+        let types = refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), state);
         let mission = site.mission_or_cutscene_with(&mut state.mapped_cache);
         let blend = (enabled && !mission).then(|| site.active_blend());
         let fx = AtomicU32::from_ptr((base + RAIN_FX_OVERRIDE) as *mut u32);
@@ -713,6 +780,321 @@ pub(crate) unsafe fn tick() {
     }
 }
 
+/// What a weather type looks like, for the F10 weather type choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Fog,
+    Clouds,
+    /// Sun, clear sky, light clouds.
+    Dry,
+    Wet,
+    /// The game's own hurricane: left as it is.
+    Hurricane,
+    Other,
+}
+
+fn look_of_kind(kind: u32) -> Look {
+    static LOOKS: OnceLock<std::collections::HashMap<u32, Look>> = OnceLock::new();
+    let looks = LOOKS.get_or_init(|| {
+        let mut m = std::collections::HashMap::new();
+        for n in ["fog", "foggy", "mist", "misty"] {
+            m.insert(joaat(n), Look::Fog);
+        }
+        for n in ["clouds", "cloudy", "overcast", "overcast_light", "overcastdark"] {
+            m.insert(joaat(n), Look::Clouds);
+        }
+        for n in ["extrasunny", "sunny", "clear", "clearing", "scatteredclouds", "scattered_clouds"] {
+            m.insert(joaat(n), Look::Dry);
+        }
+        for &(hash, _) in SEEN_KINDS {
+            m.insert(hash, Look::Dry);
+        }
+        m.insert(joaat("hurricane"), Look::Hurricane);
+        m
+    });
+    if rainy_base(kind).is_some() {
+        return Look::Wet;
+    }
+    looks.get(&kind).copied().unwrap_or(Look::Other)
+}
+
+fn note_unknown(idx: usize, kind: u32, rain: f32) {
+    static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&idx) {
+        seen.push(idx);
+        tracing::info!("weather: type #{idx} has a kind with no known name: {kind:#010x} (rain {rain:.2})");
+    }
+}
+
+/// Drops cached region and status timestamps after a save load so presets re-resolve cleanly.
+pub(crate) fn on_load() {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.mapped_cache.clear();
+    state.last_roots = (0, 0);
+    state.last_status = None;
+}
+
+/// Applies the rain fix (presets and falling rain) without updating the F10 status line.
+pub(crate) fn tick_rain() {
+    let Some(site) = SITE.get() else { return };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: called on the title's weather thread immediately after update_dynamic.
+    unsafe { tick_rain_inner(site, &mut state) };
+}
+
+fn pack(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for part in text.split("   ").filter(|p| !p.is_empty()) {
+        match lines.last_mut() {
+            Some(last) if last.chars().count() + 3 + part.chars().count() <= LINE_WIDTH => {
+                last.push_str("   ");
+                last.push_str(part);
+            }
+            _ => lines.push(part.to_owned()),
+        }
+    }
+    lines.join("\n")
+}
+
+fn season_of(line: &str) -> Option<&str> {
+    let at = line.find("Season: ")? + "Season: ".len();
+    let rest = line[at..].split('\n').next().unwrap_or_default();
+    Some(rest.split("   ").next().unwrap_or_default())
+}
+
+unsafe fn status_line(site: &Site, state: &mut State, rain: bool) -> String {
+    let Some(types) = refresh_roots(site.base, Some(site.globals.atmos_preset_mgr_ptr), state) else {
+        return "Weather: waiting for the world (load a save)".to_owned();
+    };
+    let mut cache = &mut state.mapped_cache;
+    let name = |idx: i32, cache: &mut MappedCache| -> String {
+        match usize::try_from(idx) {
+            Ok(i) if i < types.count => types
+                .kind(i, cache)
+                .and_then(name_of_hash)
+                .map_or_else(|| format!("#{i}"), str::to_owned),
+            _ => "none".to_owned(),
+        }
+    };
+    // SAFETY: valid_image verified these globals on build 1.0.2.1.
+    let (prev, next, interp, forced, cycle, half) = unsafe {
+        (
+            word(site.base + PREV_TYPE_IDX) as i32,
+            word(site.base + NEXT_TYPE_IDX) as i32,
+            sanitize_interp(f32::from_bits(word(site.base + INTERP))),
+            word(site.base + site.globals.force_type_idx) as i32,
+            word(site.base + site.globals.active_cycle_idx),
+            word(site.base + site.globals.active_season_idx),
+        )
+    };
+    let mut line = if prev == next || next < 0 || interp >= 0.995 {
+        format!(
+            "Weather: {}",
+            name(if interp >= 0.995 && next >= 0 { next } else { prev }, &mut cache)
+        )
+    } else {
+        format!("Weather: {} -> {} {:.0}%", name(prev, &mut cache), name(next, &mut cache), interp * 100.0)
+    };
+    if forced >= 0 {
+        line.push_str(&format!(" (held: {})", name(forced, &mut cache)));
+    }
+    let rank = cycle.saturating_mul(2).saturating_add(half) as usize;
+    let season = SEASONS.get(rank).map_or_else(|| format!("rank {rank}"), |s| (*s).to_owned());
+    line.push_str(&format!("   Season: {season}"));
+    let mut second = crate::weather::fix_version().map(str::to_owned).unwrap_or_default();
+    if rain {
+        let fix = match state.fx {
+            Some((_, mine)) => format!("Rain fix: falling {:.2}", f32::from_bits(mine)),
+            None => "Rain fix: dry".to_owned(),
+        };
+        if !second.is_empty() {
+            second.push_str("   ");
+        }
+        second.push_str(&fix);
+    }
+    second.push_str(&crate::weather::fix_extras());
+    let mut out = pack(&line);
+    let rest = pack(second.trim_start());
+    if !rest.is_empty() {
+        out.push('\n');
+        out.push_str(&rest);
+    }
+    out
+}
+
+/// Refreshes the F10 world status line (at most every `STATUS_EVERY`).
+pub(crate) fn refresh_status() {
+    let Some(site) = SITE.get() else { return };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let rain = larp_hle::settings::rain_fix().unwrap_or(site.default_on);
+    let now = Instant::now();
+    if state.last_status.is_none_or(|t| now.saturating_duration_since(t) >= STATUS_EVERY) {
+        state.last_status = Some(now);
+        // SAFETY: called on the title's weather thread after update_dynamic.
+        let line = unsafe { status_line(site, &mut state, rain) };
+        if line != state.status {
+            if season_of(&line) != season_of(&state.status)
+                && let Some(season) = season_of(&line)
+            {
+                tracing::info!("weather: season now {season}");
+            }
+            state.status = line.clone();
+            larp_hle::settings::set_world_line(line);
+        }
+    }
+}
+
+/// How wet the weather is now, 0 to 1, for longer rain (`weather::climate`).
+///
+/// # Safety
+/// On the title's thread; `base` is the mapped title (1.0.2.1).
+pub(crate) unsafe fn wet_level(base: usize) -> Option<f32> {
+    let site = SITE.get()?;
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let types = refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), &mut state)?;
+    let (prev_idx, next_idx, interp) = unsafe {
+        (
+            word(base + PREV_TYPE_IDX) as i32,
+            word(base + NEXT_TYPE_IDX) as i32,
+            sanitize_interp(f32::from_bits(word(base + INTERP))),
+        )
+    };
+    let mut wet = |idx: i32| {
+        usize::try_from(idx).ok().filter(|&i| i < types.count).map_or(0.0, |i| {
+            let by_kind = types.kind(i, &mut state.mapped_cache).and_then(rainy_base).is_some();
+            let by_preset = types
+                .preset(i)
+                .and_then(|p| preset_rain_with(p, &mut state.mapped_cache))
+                .is_some_and(|r| r > 0.0);
+            if by_kind || by_preset { 1.0 } else { 0.0 }
+        })
+    };
+    let prev = wet(prev_idx);
+    let next = wet(next_idx);
+    Some(blend_rain(prev, next_idx, next, interp))
+}
+
+/// The two weathers active now and their [`Look`], or `None` before the table loads.
+///
+/// # Safety
+/// As [`wet_level`].
+pub(crate) unsafe fn current_looks(base: usize) -> Option<[(i32, Look); 2]> {
+    let site = SITE.get()?;
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let types = refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), &mut state)?;
+    let (prev, next) = unsafe {
+        (
+            word(base + PREV_TYPE_IDX) as i32,
+            word(base + NEXT_TYPE_IDX) as i32,
+        )
+    };
+    let mut look = |idx: i32| {
+        usize::try_from(idx).ok().filter(|&i| i < types.count).map_or(Look::Other, |i| {
+            let Some(kind) = types.kind(i, &mut state.mapped_cache) else {
+                return Look::Other;
+            };
+            let look = look_of_kind(kind);
+            if look == Look::Other && name_of_hash(kind).is_none() {
+                let r = types
+                    .preset(i)
+                    .and_then(|p| preset_rain_with(p, &mut state.mapped_cache))
+                    .unwrap_or(-1.0);
+                note_unknown(i, kind, r);
+            }
+            look
+        })
+    };
+    Some([(prev, look(prev)), (next, look(next))])
+}
+
+/// One weather type per kind the cycle uses (types 17 on), unknown kinds first.
+///
+/// # Safety
+/// As [`wet_level`].
+pub(crate) unsafe fn kinds_to_preview(base: usize) -> Vec<(usize, u32, Option<&'static str>)> {
+    let Some(site) = SITE.get() else { return Vec::new() };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(types) = refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), &mut state) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(usize, u32, Option<&'static str>)> = Vec::new();
+    for i in FIRST_CYCLE_TYPE..types.count {
+        let Some(kind) = types.kind(i, &mut state.mapped_cache) else { continue };
+        if kind != 0 && !out.iter().any(|&(_, k, _)| k == kind) {
+            out.push((i, kind, name_of_hash(kind)));
+        }
+    }
+    out.sort_by_key(|&(i, _, name)| (name.is_some(), i));
+    out
+}
+
+/// How many weather types the table has now (0 before it is loaded).
+///
+/// # Safety
+/// As [`wet_level`].
+pub(crate) unsafe fn type_count(base: usize) -> usize {
+    let Some(site) = SITE.get() else { return 0 };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), &mut state).map_or(0, |t| t.count)
+}
+
+/// Puts `to` in place of the current weather `slot` (0 prev, 1 next).
+///
+/// # Safety
+/// As [`wet_level`]; right after the title's weather update.
+pub(crate) unsafe fn replace_current(base: usize, slot: usize, to: usize) {
+    let Some(site) = SITE.get() else { return };
+    if site.base != base {
+        return;
+    }
+    let addr = base + if slot == 0 { PREV_TYPE_IDX } else { NEXT_TYPE_IDX };
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if state.mapped_cache.check(addr, 4, true) {
+        // SAFETY: `addr` is aligned 4-byte global inside verified writable image memory.
+        unsafe { AtomicU32::from_ptr(addr as *mut u32) }.store(to as u32, Ordering::Relaxed);
+    }
+}
+
+/// The base weather type of this name (`"hurricane"`), by its own name hash.
+///
+/// # Safety
+/// As [`wet_level`].
+pub(crate) unsafe fn base_type_named(base: usize, name: &str) -> Option<usize> {
+    let site = SITE.get()?;
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let types = refresh_roots(base, Some(site.globals.atmos_preset_mgr_ptr), &mut state)?;
+    let want = joaat(name);
+    (0..FIRST_CYCLE_TYPE.min(types.count))
+        .find(|&i| types.kind(i, &mut state.mapped_cache) == Some(want))
+}
+
+/// Whether `install` armed the rain fix (or status reporting) for build 1.0.2.1.
+pub fn installed() -> bool {
+    SITE.get().is_some()
+}
+
+/// Whether `blake3_hex` matches the supported 1.0.2.1 executable for hardcoded offsets.
+pub(crate) fn is_target_build(blake3_hex: &str) -> bool {
+    blake3_hex == IMAGE
+}
+
+/// # Safety
+/// Call only synchronously on the title's weather thread immediately after the
+/// dynamic weather update, while the title owns and keeps the active records live.
+/// `STATE` serializes only Rust-side bookkeeping, not foreign game writers.
+pub(crate) unsafe fn tick() {
+    let Some(site) = SITE.get() else { return };
+    {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { tick_rain_inner(site, &mut state) };
+    }
+    let rain = larp_hle::settings::rain_fix().unwrap_or(site.default_on);
+    if rain || site.weather_hooked || site.status_on {
+        refresh_status();
+    }
+}
+
 extern "system" fn hook_update_dynamic() {
     // SAFETY: detour publishes the trampoline before any title thread runs.
     let orig: extern "system" fn() =
@@ -747,12 +1129,17 @@ pub(crate) fn install(hash: &str, base: usize, size: usize, weather_hooked: bool
             return;
         }
     }
-    let default_on =
-        std::env::var("LARP_RAIN_FIX").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+    let env_on = |name: &str| {
+        std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+    };
+    let default_on = env_on("LARP_RAIN_FIX");
+    let status_on = env_on("LARP_WEATHER_STATUS");
     let _ = SITE.set(Site {
         base,
         globals: w.globals,
         default_on,
+        status_on,
+        weather_hooked,
     });
     larp_hle::settings::set_rain_hook_available();
     tracing::info!(
@@ -1056,6 +1443,8 @@ mod tests {
             base: 0,
             globals,
             default_on: false,
+            status_on: false,
+            weather_hooked: false,
         };
         // Trainer/player forced weather + freeze in free roam must NOT disable Rain Fix.
         assert!(!site.mission_or_cutscene());
