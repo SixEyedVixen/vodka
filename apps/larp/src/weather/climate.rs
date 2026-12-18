@@ -73,6 +73,10 @@ struct Climate {
     preview_at: usize,
     preview: Option<i32>,
     preview_steps: Option<u8>,
+    /// The weather picker: what it said last (`None`: not yet looked), and whether
+    /// its pick is the one held now.
+    pick_seen: Option<Option<&'static str>>,
+    pick_held: bool,
     /// The choices the weather types follow now (`None`: not yet).
     types: Option<Types>,
     /// What was drawn for the types on now: (type, season, shown instead).
@@ -174,16 +178,55 @@ pub(super) unsafe fn tick(t: &At, now: &Now) {
     }
 }
 
-/// The F10 preview tool: each change shows the next weather kind, held as a
-/// script would; off (or a mission) gives the weather back to the schedule.
+/// The F10 preview tools, held as a script would: the picker shows the weather
+/// picked by name; the other shows the next weather kind at each change. Off (or
+/// a mission) gives the weather back to the schedule.
 unsafe fn preview(t: &At, now: &Now) {
     let (on, steps) = larp_hle::settings::weather_preview();
+    let pick = larp_hle::settings::weather_pick();
     let mut show: Option<(i32, usize, usize, u32, Option<&'static str>)> = None;
     let mut release = false;
+    let mut not_found = None;
     with(|c| {
+        // The picker. A choice left on from an earlier session (read from
+        // settings.ini) does not show anything: only a change in this one does.
+        let seen = c.pick_seen.replace(pick);
+        if now.mission {
+            c.pick_held = false;
+        } else if let Some(was) = seen
+            && was != pick
+        {
+            match pick {
+                Some(name) => {
+                    let list = unsafe { crate::sky::kinds_to_preview(t.base) };
+                    match list.iter().position(|k| k.2.is_some_and(|n| n.eq_ignore_ascii_case(name))) {
+                        Some(at) => {
+                            let (ty, kind, known) = list[at];
+                            c.preview_list = list;
+                            c.preview_at = at;
+                            c.preview = Some(ty as i32);
+                            c.pick_held = true;
+                            show = Some((ty as i32, at + 1, c.preview_list.len(), kind, known));
+                        }
+                        None => not_found = Some(name),
+                    }
+                }
+                None => {
+                    if std::mem::take(&mut c.pick_held) && c.preview.take().is_some() {
+                        release = true;
+                        tracing::info!("weather: pick off");
+                    }
+                }
+            }
+        }
+        if c.pick_held {
+            // The other tool waits while a pick is shown.
+            c.preview_steps = Some(steps);
+            return;
+        }
         if !on || now.mission {
             if c.preview.take().is_some() {
-                release = !now.mission;
+                release = release || !now.mission;
                 tracing::info!("weather: preview off");
             }
             c.preview_steps = Some(steps);
@@ -211,6 +254,9 @@ unsafe fn preview(t: &At, now: &Now) {
             show = Some((ty as i32, c.preview_at + 1, c.preview_list.len(), kind, name));
         }
     });
+    if let Some(name) = not_found {
+        tracing::info!("weather: pick {name}: the game's cycle has no such weather");
+    }
     unsafe {
         if let Some((ty, at, of, kind, name)) = show {
             t.lock_mutex();
@@ -383,6 +429,7 @@ pub(super) fn on_load() {
         c.last_clock = None;
         c.hurricane = None;
         c.preview = None;
+        c.pick_held = false;
         c.preview_list.clear();
         c.types = None;
         c.drawn.clear();

@@ -504,7 +504,7 @@ pub(crate) fn install(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LINE_WIDTH, Look, blend_rain, joaat, look_of_kind, name_of_hash, pack, rainy_base, sanitize_interp, season_of};
+    use super::{LINE_WIDTH, Look, NAMES, SEEN_KINDS, blend_rain, joaat, look_of_kind, name_of_hash, pack, rainy_base, sanitize_interp, season_of};
 
     #[test]
     fn interp_and_missing_next_type_preserve_rain() {
@@ -524,6 +524,15 @@ mod tests {
         assert_eq!(name_of_hash(0x7E85_4040), Some("Scattered clouds"));
         assert_eq!(name_of_hash(0x2547_E9AC), Some("Mist"));
         assert_eq!(name_of_hash(0xF5A8_7B65), Some("Pastel sky"), "named from the F10 preview");
+    }
+
+    #[test]
+    fn every_weather_the_picker_offers_has_a_known_name() {
+        let pick = larp_game::settings::SETTINGS.iter().find(|s| s.key == "weather_pick").unwrap();
+        let known: Vec<&str> = NAMES.iter().map(|n| n.1).chain(SEEN_KINDS.iter().map(|k| k.1)).collect();
+        for c in pick.choices.iter().filter(|c| c.value >= 1.0) {
+            assert!(known.iter().any(|n| n.eq_ignore_ascii_case(c.text)), "{}", c.text);
+        }
     }
 
     #[test]

@@ -1196,6 +1196,7 @@ fn show(s: &mut State) {
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
+            | Target::WeatherPick
             | Target::SeasonOn(_)
                 if !weather_on =>
             {

@@ -634,7 +634,7 @@ export const gameTabLaunchFields: string[] = [
   'gameLanguage', 'autoMinimize', 'skipIntro', 'weatherFix', 'rainFix', 'rain_fix',
   'weather_seasons', 'season_days', 'shuffle_season', 'rain_chance', 'rain_length',
   'hurricanes', 'fog', 'clouds', 'storms', 'rain', 'rain_where', 'new_season_after', 'quick_change_after_load',
-  'weather_preview', 'day_length', 'night_length',
+  'weather_preview', 'weather_pick', 'day_length', 'night_length',
   'season_winter_1', 'season_winter_2', 'season_spring_1', 'season_spring_2', 'season_summer_1', 'season_summer_2',
   'season_autumn_1', 'season_autumn_2',
 ]

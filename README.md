@@ -158,6 +158,7 @@ With **Dynamic Weather Fix** on, the F10 menu's Weather page has these, and they
 | **Weather: fog** / **Weather: clouds** | *less* (on about half the days, the same all day) or a share of the weather, 0–100%, for fog and mist or cloudy and overcast weather; the rest gives way to a clear sky. Left at *default* the game's own stays. |
 | **Season: Winter 1** to **Season: Autumn 2** | At the bottom of the Weather page, one for each of the eight seasons: *on* (the default; as the season mode draws it), *off* (never picked; at least one season stays on) or a share of the draws, 10–100%. Spring 2 and Summer 2 have a tinted light and leave it at once if it is on while the season changes. |
 | **Weather: preview types** | A test tool for free roam: each change (*next*, *next again*) shows the next weather kind the game's cycle uses, those without a known name first; the F10 line shows its number and kind. *off* gives the weather back to the schedule. |
+| **Weather: pick weather** | A test tool for free roam: pick a weather by name (*clear*, *thunderstorm*, *hurricane* and so on, the kinds the game's cycle uses) and it shows at once and stays until you set it to *off*. A mission ends it. |
 | **Weather: rain fix** | The Rain Fix below, on or off. |
 | **Time: day length** / **Time: night length** | 100% (as the game) up to 400%: how long the day (06:00–20:00) and the night (20:00–06:00) last. The weather and the season days stretch with them. Not kept in saves. |
 

@@ -132,6 +132,9 @@ pub enum Target {
     /// A test tool: shows the weather kinds one by one (`apps/larp` `weather`);
     /// 0 off, any other change the next one.
     WeatherPreview,
+    /// A test tool: shows the weather picked by name and holds it (`apps/larp`
+    /// `weather`); 0 off, else 1 + the place in the list.
+    WeatherPick,
     /// How often the season modes pick this season (rank 0 to 7, `apps/larp`
     /// `weather`): 1 as the mode has it (default), 0 never, else exactly this
     /// share of the drawn seasons in percent.
@@ -198,7 +201,7 @@ impl Target {
             Target::QuickAfterLoad => Some("vanilla, on"),
             Target::SeasonDays => Some("setx value, else vanilla (2 days)"),
             Target::ShuffleSeason => Some("vanilla, no shuffle"),
-            Target::WeatherPreview => Some("vanilla, off"),
+            Target::WeatherPreview | Target::WeatherPick => Some("vanilla, off"),
             Target::SeasonOn(_) => Some("vanilla, on"),
         }
     }
@@ -247,6 +250,7 @@ impl Target {
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
+            | Target::WeatherPick
             | Target::SeasonOn(_)
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
@@ -514,6 +518,30 @@ const SEASON_CHANCES: &[Choice] = &[
 ];
 const RAIN_WHERE: &[Choice] = &[c("all seasons", 0.0), c("rainy seasons only", 1.0)];
 const NEW_SEASON_AFTER: &[Choice] = &[c("restart", 0.0), c("every load", 1.0), c("its days only", 2.0)];
+
+/// The weather kinds the game's cycle uses, by the names `apps/larp` `sky` knows
+/// them by; the value is 1 + the place, 0 off.
+const WEATHER_PICKS: &[Choice] = &[
+  c("off", 0.0),
+  c("clear", 1.0),
+  c("extra sunny", 2.0),
+  c("sunny", 3.0),
+  c("fair", 4.0),
+  c("partly cloudy", 5.0),
+  c("pastel sky", 6.0),
+  c("scattered clouds", 7.0),
+  c("light overcast", 8.0),
+  c("overcast", 9.0),
+  c("mist", 10.0),
+  c("drizzle", 11.0),
+  c("shower", 12.0),
+  c("heavy rain", 13.0),
+  c("thunder", 14.0),
+  c("thunderstorm", 15.0),
+  c("thunder & lightning", 16.0),
+  c("tropical storm", 17.0),
+  c("hurricane", 18.0),
+];
 
 const RAIN_LENGTHS: &[Choice] = &[c("x1", 1.0), c("x1.5", 1.5), c("x2", 2.0), c("x3", 3.0)];
 
@@ -1284,6 +1312,16 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "weather_pick",
+        page: Page::Weather,
+        label: "Weather: pick weather",
+        about: "Test tool: shows the weather you pick and holds it, in free roam. Off: back to the schedule. A mission ends it.",
+        target: Target::WeatherPick,
+        choices: WEATHER_PICKS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "day_length",
         page: Page::Weather,
         label: "Time: day length",
@@ -1687,7 +1725,7 @@ mod tests {
     fn the_weather_and_time_options_fit_the_menu() {
         let keys = [
             "weather_seasons", "season_days", "shuffle_season", "season_spring_2", "season_summer_2",
-            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "storms", "rain", "rain_where",
+            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "storms", "rain", "rain_where", "weather_pick",
             "new_season_after", "quick_change_after_load", "weather_preview", "rain_fix", "day_length", "night_length",
             "season_winter_1", "season_winter_2", "season_spring_1", "season_summer_1", "season_autumn_1", "season_autumn_2",
         ];

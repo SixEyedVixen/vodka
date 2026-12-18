@@ -177,6 +177,8 @@ static SEASON_DAYS: AtomicU8 = AtomicU8::new(0);
 // Counts every change of the shuffle choice.
 static SHUFFLES: AtomicU8 = AtomicU8::new(0);
 static SHUFFLE_CHOICE: AtomicU8 = AtomicU8::new(0);
+// The weather picker: the choice, 1 + the place in its list; 0 off.
+static PICK: AtomicU8 = AtomicU8::new(0);
 // The preview tool: its choice (0 off) and a count of its changes.
 static PREVIEW_CHOICE: AtomicU8 = AtomicU8::new(0);
 static PREVIEW_STEPS: AtomicU8 = AtomicU8::new(0);
@@ -309,6 +311,14 @@ pub fn weather_preview() -> (bool, u8) {
 /// Which of the season choices (on, off, then the shares) season `rank` has.
 pub fn season(rank: u8) -> u8 {
     SEASON_CHANCE[usize::from(rank & 7)].load(Ordering::Relaxed)
+}
+
+/// The weather the F10 picker shows (a name as `apps/larp` `sky` has it, any
+/// case), held until it is put to off; `None` when off.
+pub fn weather_pick() -> Option<&'static str> {
+    let at = usize::from(PICK.load(Ordering::Relaxed)).checked_sub(1)?;
+    let pick = larp_game::settings::SETTINGS.iter().find(|s| s.target == Target::WeatherPick)?;
+    pick.choices.iter().filter(|c| c.value >= 1.0).nth(at).map(|c| c.text)
 }
 
 /// The seasons (bit = rank 0 to 7) the season modes may pick: all but those
@@ -550,6 +560,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::SeasonDays
         | Target::ShuffleSeason
         | Target::WeatherPreview
+        | Target::WeatherPick
         | Target::SeasonOn(_) => None,
     };
     match value {
@@ -653,6 +664,7 @@ fn ours(target: Target, value: Option<f64>) {
                 PREVIEW_STEPS.fetch_add(1, Ordering::Relaxed);
             }
         }
+        Target::WeatherPick => PICK.store(value.map_or(0, |v| v.round().clamp(0.0, 255.0) as u8), Ordering::Relaxed),
         Target::ShuffleSeason => {
             // Any change counts; one while loading is before the weather's first
             // look (`apps/larp` `weather`), so it shuffles nothing.
@@ -729,6 +741,7 @@ fn ours_status(def: &Setting) -> String {
         | Target::SeasonDays
         | Target::ShuffleSeason
         | Target::WeatherPreview
+        | Target::WeatherPick
         | Target::SeasonOn(_)
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
@@ -1194,6 +1207,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
+            | Target::WeatherPick
             | Target::SeasonOn(_)
             | Target::PerfAlerts => None,
         }
@@ -1257,6 +1271,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
+            | Target::WeatherPick
             | Target::SeasonOn(_)
             | Target::PerfAlerts => {}
         }
