@@ -64,8 +64,9 @@ const PICTURE_PAGE: usize = 0;
 const HDR_FX_PAGE: usize = 1;
 const UNTESTED_PAGE: usize = 2;
 const CONTROLS_PAGE: usize = 3;
-const PAGE_COUNT: usize = 4;
-const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls"];
+const WEATHER_PAGE: usize = 4;
+const PAGE_COUNT: usize = 5;
+const PAGE_NAMES: [&str; PAGE_COUNT] = ["Picture", "HDR & FX", "Untested", "Controls", "Weather"];
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -200,6 +201,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
             match def.page {
                 Page::Picture => picture_page(def.key) == page,
                 Page::Untested => page == UNTESTED_PAGE,
+                Page::Weather => page == WEATHER_PAGE,
             }
         })
         .collect()
@@ -1027,6 +1029,22 @@ fn show_controls(s: &State) {
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
+/// The current weather and season, when something reports them
+/// ([`super::set_world_line`]): a row per line (at most four), each cut to the
+/// panel's width.
+fn world_row() -> Vec<Row> {
+    let text = super::world_line();
+    let max = (COLUMNS - 2) as usize;
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .take(4)
+        .map(|line| {
+            let line: String = line.chars().take(max).collect();
+            row(Band::Plain, vec![span(1, line, Tone::Value)])
+        })
+        .collect()
+}
+
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &mut State) {
     let page = s.menu.page;
@@ -1041,11 +1059,16 @@ fn show(s: &mut State) {
     let top = s.menu.top[page];
     let mut rows = Vec::new();
     rows.push(title_bar(page));
+    // The weather's status, above the weather's own options.
+    if page == WEATHER_PAGE {
+        rows.extend(world_row());
+    }
     rows.push(limiter_row());
     let about_page = match page {
         PICTURE_PAGE => "Display, performance, upscaling, and world density.",
         HDR_FX_PAGE => "HDR, camera, screen effects, and overlay options.",
         UNTESTED_PAGE => "Read by the title; their effect on this host is not known.",
+        WEATHER_PAGE => "The weather and the length of day and night.",
         _ => unreachable!("Controls has its own panel"),
     };
     rows.push(row(
@@ -1154,6 +1177,32 @@ fn show(s: &mut State) {
                 Tone::Fixed,
             )],
         );
+    } else if s.menu.note.is_none() && s.live {
+        let weather_on = super::weather_hook();
+        let notice = selected.and_then(|o| match o.def.target {
+            Target::WeatherSeasons
+            | Target::RainChance
+            | Target::RainLength
+            | Target::Hurricanes
+            | Target::DayLength
+            | Target::NightLength
+            | Target::Fog
+            | Target::Clouds
+            | Target::WetSeasonRain
+            | Target::SeasonDays
+            | Target::ShuffleSeason
+            | Target::WeatherPreview
+            | Target::SeasonOn(_)
+                if !weather_on =>
+            {
+                Some("Off until Dynamic Weather Fix is enabled in Launcher.")
+            }
+            _ => None,
+        });
+        if let Some(msg) = notice {
+            let last = rows.len() - 1;
+            rows[last] = row(Band::Plain, vec![span(1, msg, Tone::Fixed)]);
+        }
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() && selected.is_some_and(|o| o.def.target == Target::FirstPersonFov) {
@@ -1229,7 +1278,7 @@ mod tests {
         for key in [
             "gamma", "first_person", "first_person_fov", "depth_of_field", "vignette",
             "aim_vignette", "dark_edges", "heat_haze", "motion_blur", "motion_blur_limit",
-            "motion_blur_scale", "scaling_mode", "taa", "sync_interval", "rain_fix",
+            "motion_blur_scale", "scaling_mode", "taa", "sync_interval",
             "panel_scale", "perf_alerts",
         ] {
             assert!(fx.contains(&key), "{key}");
@@ -1239,7 +1288,7 @@ mod tests {
 
     #[test]
     fn title_tabs_fit_with_room_between_spans_on_every_page() {
-        let names = ["Picture", "HDR & FX", "Untested", "Controls"];
+        let names = ["Picture", "HDR & FX", "Untested", "Controls", "Weather"];
         for page in 0..names.len() {
             let title = title_bar(page);
             assert_eq!(title.spans.len(), names.len() + 1);
@@ -1267,7 +1316,7 @@ mod tests {
     fn page_keys_and_arrows_wrap_and_preserve_scroll_positions() {
         let mut s = menu_with_options();
         assert_eq!(s.menu.page, 0);
-        for page in 0..4 {
+        for page in 0..PAGE_COUNT {
             assert_eq!(s.menu.page, page);
             assert_eq!((s.menu.cursor[page], s.menu.top[page]), (0, 0));
             act_on(&mut s, UP);
@@ -1277,9 +1326,9 @@ mod tests {
         assert_eq!(s.menu.page, 0);
         let positions = (s.menu.cursor, s.menu.top);
         for (action, order) in [
-            (PREV_PAGE, [3, 2, 1, 0]),
-            (RIGHT, [1, 2, 3, 0]),
-            (LEFT, [3, 2, 1, 0]),
+            (PREV_PAGE, [4, 3, 2, 1, 0]),
+            (RIGHT, [1, 2, 3, 4, 0]),
+            (LEFT, [4, 3, 2, 1, 0]),
         ] {
             for page in order {
                 act_on(&mut s, action);
@@ -1305,8 +1354,9 @@ mod tests {
         // Wrapping to the last row scrolls the slider out of mouse reach.
         act_on(&mut s, UP);
         show(&mut s);
-        assert!(s.menu.top[HDR_FX_PAGE] > row);
-        assert!(s.menu.slider.is_none());
+        // (The rain fix is on the Weather page, so this page may end at that row.)
+        assert!(s.menu.top[HDR_FX_PAGE] >= row);
+        assert_eq!(s.menu.slider.is_none(), s.menu.top[HDR_FX_PAGE] > row);
         act_on(&mut s, DOWN);
         for _ in 0..row {
             act_on(&mut s, DOWN);
@@ -1868,7 +1918,7 @@ mod tests {
         s.file = file::File::parse(contents);
         s.opts = crate::settings::options(&s.path, &s.file);
         let i = s.opts.iter().position(|o| o.def.target == Target::RainFix).unwrap();
-        assert!(on_page(&s, HDR_FX_PAGE).contains(&i));
+        assert!(on_page(&s, WEATHER_PAGE).contains(&i));
         assert_eq!(s.opts[i].when(false), When::Now);
         assert_eq!(s.opts[i].written(), None);
         for (pick, expected) in [(Some(1), Some(true)), (Some(0), Some(false)), (None, None)] {

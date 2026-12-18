@@ -91,8 +91,40 @@ pub enum Target {
     TrafficDensity,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
-    /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
+    /// How the Dynamic Weather Fix picks the season (`apps/larp` `weather`):
+    /// 1 vanilla (the story's), 2 florida, 3 random. Default: `LARP_WEATHER_SEASON`.
+    WeatherSeasons,
+    /// The share of wet seasons the florida seasons draw, 0 to 1
+    /// (`apps/larp` `weather`). Default: `LARP_WEATHER_RAIN`.
+    RainChance,
+    /// The rain fix (`apps/larp` `rain`): 0 off, 1 on. Default: `LARP_RAIN_FIX`.
     RainFix,
+    /// How many times longer rain lasts once it comes (`apps/larp` `weather`).
+    RainLength,
+    /// Rare hurricane days in the wet season (`apps/larp` `weather`): 0 off, 1 on.
+    Hurricanes,
+    /// How long the in-game day (06:00 to 20:00) lasts against the title's clock
+    /// (`apps/larp` `weather`), 1 = as the game.
+    DayLength,
+    /// The same for the night (20:00 to 06:00).
+    NightLength,
+    /// Fog and mist (`apps/larp` `weather`): 0 as the game, 1 less, 2 none.
+    Fog,
+    /// Clouds and overcast: 0 as the game, 1 less, 2 none.
+    Clouds,
+    /// Rain in the wet season: 0 as the game, 1 more, 2 all day.
+    WetSeasonRain,
+    /// In-game days each drawn season lasts. Default: `LARP_WEATHER_SEASON_DAYS`.
+    SeasonDays,
+    /// Any change draws a new season at once (`apps/larp` `weather`).
+    ShuffleSeason,
+    /// A test tool: shows the weather kinds one by one (`apps/larp` `weather`);
+    /// 0 off, any other change the next one.
+    WeatherPreview,
+    /// Whether the random season modes may pick this season (rank 0 to 7):
+    /// 0 off, 1 on (`apps/larp` `weather`). The menu offers it for the
+    /// two seasons with a tinted light, Spring 2 (3) and Summer 2 (5).
+    SeasonOn(u8),
     /// When the performance advisor shows alerts or its limiter bar
     /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
@@ -136,7 +168,6 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::HdrPaperWhite => Some("150"),
-            Target::RainFix => Some("launcher"),
             Target::PerfAlerts => Some("auto"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
@@ -144,6 +175,17 @@ impl Target {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::StickSensitivity(_) => Some("100%"),
+            Target::WeatherSeasons => Some("setx value, else florida overhaul"),
+            Target::RainChance => Some("setx value, else 35%"),
+            Target::RainFix => Some("launcher/setx value, else vanilla (off)"),
+            Target::RainLength => Some("vanilla, x1"),
+            Target::Hurricanes => Some("vanilla, off"),
+            Target::DayLength | Target::NightLength => Some("vanilla, 100%"),
+            Target::Fog | Target::Clouds | Target::WetSeasonRain => Some("vanilla"),
+            Target::SeasonDays => Some("setx value, else vanilla (2 days)"),
+            Target::ShuffleSeason => Some("vanilla, no shuffle"),
+            Target::WeatherPreview => Some("vanilla, off"),
+            Target::SeasonOn(_) => Some("vanilla, on"),
         }
     }
 
@@ -174,7 +216,20 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
+            | Target::WeatherSeasons
+            | Target::RainChance
             | Target::RainFix
+            | Target::RainLength
+            | Target::Hurricanes
+            | Target::DayLength
+            | Target::NightLength
+            | Target::Fog
+            | Target::Clouds
+            | Target::WetSeasonRain
+            | Target::SeasonDays
+            | Target::ShuffleSeason
+            | Target::WeatherPreview
+            | Target::SeasonOn(_)
             | Target::PerfAlerts
             | Target::StickSensitivity(_)
             | Target::StickCurve(_) => false,
@@ -296,6 +351,8 @@ pub enum Page {
     Picture,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
+    /// The weather and the length of day and night (`apps/larp` `weather`).
+    Weather,
 }
 
 /// One value offered: its text in the file and the menu, and the number
@@ -337,7 +394,6 @@ impl Setting {
     pub const fn ini_only(&self) -> bool {
         false
     }
-
 
     /// Whether the option is given at the launch alone, by its environment
     /// variable: the output size, which the launcher passes through
@@ -390,6 +446,33 @@ const PANEL_SCALES: &[Choice] = &[
     c("125%", 1.25),
     c("150%", 1.50),
     c("200%", 2.0),
+];
+
+const RAIN_CHANCES: &[Choice] = &[
+    c("0%", 0.0),
+    c("10%", 0.10),
+    c("20%", 0.20),
+    c("30%", 0.30),
+    c("40%", 0.40),
+    c("50%", 0.50),
+    c("60%", 0.60),
+    c("70%", 0.70),
+    c("80%", 0.80),
+    c("90%", 0.90),
+    c("100%", 1.0),
+];
+
+const RAIN_LENGTHS: &[Choice] = &[c("x1", 1.0), c("x1.5", 1.5), c("x2", 2.0), c("x3", 3.0)];
+
+const TIME_LENGTHS: &[Choice] = &[
+    c("100%", 1.0),
+    c("125%", 1.25),
+    c("150%", 1.5),
+    c("175%", 1.75),
+    c("200%", 2.0),
+    c("250%", 2.5),
+    c("300%", 3.0),
+    c("400%", 4.0),
 ];
 
 /// `perf_alerts`, in the order the launcher and F10 offer them.
@@ -938,16 +1021,6 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
-        key: "rain_fix",
-        page: Page::Picture,
-        label: "Rain Fix override (F10)",
-        about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
-        target: Target::RainFix,
-        choices: SWITCH,
-        when: When::Now,
-        env: None,
-    },
-    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
@@ -1004,6 +1077,156 @@ pub const SETTINGS: &[Setting] = &[
         about: "Controller only. Quadratic softens small moves and keeps the full push.",
         target: Target::StickCurve(Stick::Right),
         choices: STICK_CURVES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "weather_seasons",
+        page: Page::Weather,
+        label: "Weather: seasons",
+        about: "Vanilla: the story's season (Chapter 1 stays dry). Florida overhaul: drifts month to month. Random jumps: any season.",
+        target: Target::WeatherSeasons,
+        choices: &[c("vanilla", 1.0), c("florida overhaul", 2.0), c("random jumps", 3.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_days",
+        page: Page::Weather,
+        label: "Weather: season length",
+        about: "Florida overhaul and random jumps: how many in-game days each season lasts. Drawn at 06:00, it comes in unseen.",
+        target: Target::SeasonDays,
+        choices: &[c("1 day", 1.0), c("2 days", 2.0), c("3 days", 3.0), c("5 days", 5.0), c("7 days", 7.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "shuffle_season",
+        page: Page::Weather,
+        label: "Weather: shuffle season",
+        about: "Set it to either choice to draw a new season now (florida overhaul, random jumps), without sleeping.",
+        target: Target::ShuffleSeason,
+        choices: &[c("shuffle", 1.0), c("shuffle again", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain_chance",
+        page: Page::Weather,
+        label: "Weather: rainy season chance",
+        about: "Florida overhaul and random jumps: the chance that each new season is a rainy one. Rain still comes and goes in it.",
+        target: Target::RainChance,
+        choices: RAIN_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain_length",
+        page: Page::Weather,
+        label: "Weather: rain length",
+        about: "Once rain comes, the weather schedule slows so it lasts this many times longer, then catches up while dry.",
+        target: Target::RainLength,
+        choices: RAIN_LENGTHS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "hurricanes",
+        page: Page::Weather,
+        label: "Weather: hurricanes",
+        about: "Now and then a hurricane for a few hours in the wet season, most likely in September. Missions keep their own weather.",
+        target: Target::Hurricanes,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "fog",
+        page: Page::Weather,
+        label: "Weather: fog",
+        about: "Fog and mist from the weather schedule: as the game, less (about half the days keep it), or none (clear instead).",
+        target: Target::Fog,
+        choices: &[c("vanilla", 0.0), c("less", 1.0), c("none", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "clouds",
+        page: Page::Weather,
+        label: "Weather: clouds",
+        about: "Cloudy and overcast weather from the schedule: as the game, less (about half the days keep it), or none (clear).",
+        target: Target::Clouds,
+        choices: &[c("vanilla", 0.0), c("less", 1.0), c("none", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "wet_season_rain",
+        page: Page::Weather,
+        label: "Weather: wet season rain",
+        about: "In the wet season (summer and September): dry spells turn to showers on about half the days (more) or every day (all day).",
+        target: Target::WetSeasonRain,
+        choices: &[c("vanilla", 0.0), c("more", 1.0), c("all day", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Weather,
+        label: "Weather: rain fix",
+        about: "Game 1.0.2.1: wet weathers that gave only clouds and thunder really rain. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "weather_preview",
+        page: Page::Weather,
+        label: "Weather: preview types",
+        about: "Test tool: each change shows the next weather kind (number on the F10 line). Off: back to the schedule.",
+        target: Target::WeatherPreview,
+        choices: &[c("off", 0.0), c("next", 1.0), c("next again", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "day_length",
+        page: Page::Weather,
+        label: "Time: day length",
+        about: "How long the day (06:00 to 20:00) lasts against the game's clock. The weather schedule stretches with it.",
+        target: Target::DayLength,
+        choices: TIME_LENGTHS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "night_length",
+        page: Page::Weather,
+        label: "Time: night length",
+        about: "How long the night (20:00 to 06:00) lasts against the game's clock. Nothing of it goes into your saves.",
+        target: Target::NightLength,
+        choices: TIME_LENGTHS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_spring_2",
+        page: Page::Weather,
+        label: "Season: Spring 2 (tinted light)",
+        about: "Off: Spring 2 (from April) is never picked; its light has a colour tint. No downside, it is a dry season.",
+        target: Target::SeasonOn(3),
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_summer_2",
+        page: Page::Weather,
+        label: "Season: Summer 2 (tinted light)",
+        about: "Off: Summer 2 (from late June) is never picked; its light has a colour tint. Downside: half the rainy season, less rain.",
+        target: Target::SeasonOn(5),
+        choices: SWITCH,
         when: When::Now,
         env: None,
     },
@@ -1182,12 +1405,12 @@ mod tests {
     #[test]
     fn rain_fix_is_a_live_override_with_an_editable_default() {
         let def = SETTINGS.iter().find(|s| s.key == "rain_fix").unwrap();
-        assert_eq!(def.page, Page::Picture);
+        assert_eq!(def.page, Page::Weather);
         assert_eq!(def.target, Target::RainFix);
         assert_eq!(def.when, When::Now);
         assert_eq!(def.choices, SWITCH);
         assert_eq!(def.env, None, "the launcher must not lock the F10 switch");
-        assert_eq!(def.target.layer_default(), Some("launcher"));
+        assert_eq!(def.target.layer_default(), Some("launcher/setx value, else vanilla (off)"));
         assert!(!def.target.in_block() && !def.at_launch() && !def.ini_only());
         assert!(def.label.len() < 32 && lines(def.about, 74) <= 2);
     }
@@ -1305,6 +1528,29 @@ mod tests {
             assert_eq!(choice.text.parse::<f64>().unwrap(), choice.value);
         }
         assert!(SETTINGS.iter().all(|s| !s.ini_only()));
+    }
+
+    #[test]
+    fn the_weather_and_time_options_fit_the_menu() {
+        let keys = [
+            "weather_seasons", "season_days", "shuffle_season", "season_spring_2", "season_summer_2",
+            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "wet_season_rain", "weather_preview", "rain_fix",
+            "day_length", "night_length",
+        ];
+        for key in keys {
+            let s = SETTINGS.iter().find(|s| s.key == key).expect(key);
+            assert_eq!(s.page, Page::Weather, "{key}");
+            assert!(s.label.len() < 32, "{key}");
+            assert!(lines(s.about, 74) <= 2, "{key}: {}", s.about);
+            assert!(s.env.is_none() && !s.at_launch() && !s.ini_only() && !s.target.in_block(), "{key}");
+            assert!(matches!(s.when, When::Now), "{key}");
+            assert!(
+                s.target.layer_default().is_some_and(|d| d.contains("vanilla") || d.contains("35%") || d.contains("florida")),
+                "{key}"
+            );
+        }
+        let seasons = SETTINGS.iter().find(|s| s.key == "weather_seasons").unwrap();
+        assert_eq!(seasons.choices.iter().map(|c| c.text).collect::<Vec<_>>(), ["vanilla", "florida overhaul", "random jumps"]);
     }
 
     #[test]

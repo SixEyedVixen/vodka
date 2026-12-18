@@ -719,6 +719,17 @@ unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
     }
 }
 
+/// For the F10 weather line: `None` with the fix off or not installed, else how
+/// hard its rain falls now (`Some(None)`: dry, or the game's own).
+pub(crate) fn status() -> Option<Option<f32>> {
+    let site = SITE.get()?;
+    if !larp_hle::settings::rain_fix().unwrap_or(site.default_on) {
+        return None;
+    }
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    Some(state.fx.map(|(_, mine)| f32::from_bits(mine)))
+}
+
 extern "system" fn hook_update_dynamic() {
     // SAFETY: detour publishes the trampoline before any title thread runs.
     let orig: extern "system" fn() =

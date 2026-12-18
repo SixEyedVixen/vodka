@@ -16,6 +16,7 @@ mod pieces;
 mod rain;
 mod run;
 mod shader;
+mod sky;
 mod subrender;
 mod shader_manifest;
 mod translate;

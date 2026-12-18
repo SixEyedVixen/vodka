@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a season override for the experimental Dynamic Weather Fix. `LARP_WEATHER_SEASON` holds one season (`0`–`7`) or changes it over time (`random`, `florida` or `year`), so the weather is no longer stuck in Chapter 1's dry season. In `florida` mode the seasons drift to their neighbours instead of jumping, and `LARP_WEATHER_RAIN` (`low`, `normal`, `high` or a percentage) sets how often it rains. The F10 menu (Weather page) has the season mode (vanilla, florida overhaul, random jumps), season length, shuffle season, on/off switches for the two seasons with a tinted light (Spring 2, Summer 2), rainy season chance, rain length (x1–x3), optional hurricanes, less or no fog and clouds, more rain in the wet season, the rain fix, and day and night length (100–400%); they apply live and are never kept in saves. With nothing set, the season drifts as florida overhaul; `vanilla` keeps the story's seasons. A new season comes in only when its change of light is not seen (after a load or sleep, inside a building, or at night), and the weather fades to it over a minute. See README → Seasons.
+
 ## 0.7.7 - Shareable profiles, Photo Mode PNGs and GPU-specific shader caching
 
 **Upgrade from v0.7.6.** Keep the cache and allow one shader translation pass, pipeline preparation and a startup manifest refresh. VSH5 translations use new keys. Compatible driver PSO blobs remain reusable. With matching verified GPU profiles, future releases can keep unchanged shader outputs warm. Water replacements, pixel discard cleanup and Radeon translation changes can require new pipelines.
