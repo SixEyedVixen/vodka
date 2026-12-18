@@ -1649,5 +1649,21 @@ export default {
   "Time: day length": "時間: 昼の長さ",
   "Time: night length": "時間: 夜の長さ",
   "Season: Spring 2 (tinted light)": "季節: 春2（色づいた光）",
-  "Season: Summer 2 (tinted light)": "季節: 夏2（色づいた光）"
+  "Season: Summer 2 (tinted light)": "季節: 夏2（色づいた光）",
+  "Weather: new season after": "天候: 新しい季節にする時",
+  "Weather: quick change on load": "天候: ロード後にすばやく変化",
+  "Weather: thunderstorms": "天候: 雷雨",
+  "Weather: rain": "天候: 雨",
+  "Weather: rain % applies in": "天候: 雨の%の対象",
+  "Season: Winter 1": "季節: 冬1",
+  "Season: Winter 2": "季節: 冬2",
+  "Season: Spring 1": "季節: 春1",
+  "Season: Summer 1": "季節: 夏1",
+  "Season: Autumn 1": "季節: 秋1",
+  "Season: Autumn 2": "季節: 秋2",
+  "Rare": "まれ",
+  "All seasons": "すべての季節",
+  "Rainy seasons only": "雨季のみ",
+  "Every load": "ロードのたび",
+  "Its days only": "日数が過ぎた後"
 } satisfies Record<string, string>

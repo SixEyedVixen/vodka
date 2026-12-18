@@ -337,6 +337,8 @@ pub fn run(
     crate::hooks::aim_vignette(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
+    // The season of the last session, kept beside settings.ini.
+    crate::weather::keep_season_in(larp_hle::runtime::title().settings_file().with_file_name("weather-season.txt"));
     crate::weather::install(&hash, image.base());
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::sky::install(&hash, image.base());

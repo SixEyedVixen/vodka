@@ -101,19 +101,30 @@ pub enum Target {
     RainFix,
     /// How many times longer rain lasts once it comes (`apps/larp` `weather`).
     RainLength,
-    /// Rare hurricane days in the wet season (`apps/larp` `weather`): 0 off, 1 on.
+    /// Hurricane days (`apps/larp` `weather`): 0 off, 1 rare (a few days of the wet
+    /// season), else the chance of a day in percent, in any season.
     Hurricanes,
     /// How long the in-game day (06:00 to 20:00) lasts against the title's clock
     /// (`apps/larp` `weather`), 1 = as the game.
     DayLength,
     /// The same for the night (20:00 to 06:00).
     NightLength,
-    /// Fog and mist (`apps/larp` `weather`): 0 as the game, 1 less, 2 none.
+    /// Fog and mist (`apps/larp` `weather`): -1 less (about half of the game's), else the
+    /// part of the weather in percent. Default: as the game.
     Fog,
-    /// Clouds and overcast: 0 as the game, 1 less, 2 none.
+    /// Clouds and overcast: the same.
     Clouds,
-    /// Rain in the wet season: 0 as the game, 1 more, 2 all day.
-    WetSeasonRain,
+    /// Thunderstorms: the part of the weather in percent. Default: as the game.
+    Storms,
+    /// Rain: the part of the weather in percent. Default: as the game.
+    Rain,
+    /// Where `Rain` applies: 0 in all seasons, 1 in the rainy seasons only.
+    RainWhere,
+    /// When a new season is drawn out of turn: 0 after a restart, 1 at every load,
+    /// 2 only when its days are over (the default: the season goes on after a restart or load).
+    NewSeasonAfter,
+    /// Whether the weather follows a season at once after a load: 0 off, 1 on (default).
+    QuickAfterLoad,
     /// In-game days each drawn season lasts. Default: `LARP_WEATHER_SEASON_DAYS`.
     SeasonDays,
     /// Any change draws a new season at once (`apps/larp` `weather`).
@@ -121,9 +132,9 @@ pub enum Target {
     /// A test tool: shows the weather kinds one by one (`apps/larp` `weather`);
     /// 0 off, any other change the next one.
     WeatherPreview,
-    /// Whether the random season modes may pick this season (rank 0 to 7):
-    /// 0 off, 1 on (`apps/larp` `weather`). The menu offers it for the
-    /// two seasons with a tinted light, Spring 2 (3) and Summer 2 (5).
+    /// How often the season modes pick this season (rank 0 to 7, `apps/larp`
+    /// `weather`): 1 as the mode has it (default), 0 never, else exactly this
+    /// share of the drawn seasons in percent.
     SeasonOn(u8),
     /// When the performance advisor shows alerts or its limiter bar
     /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
@@ -181,7 +192,10 @@ impl Target {
             Target::RainLength => Some("vanilla, x1"),
             Target::Hurricanes => Some("vanilla, off"),
             Target::DayLength | Target::NightLength => Some("vanilla, 100%"),
-            Target::Fog | Target::Clouds | Target::WetSeasonRain => Some("vanilla"),
+            Target::Fog | Target::Clouds | Target::Storms | Target::Rain => Some("vanilla, the game's own"),
+            Target::RainWhere => Some("vanilla, all seasons"),
+            Target::NewSeasonAfter => Some("vanilla, its days only"),
+            Target::QuickAfterLoad => Some("vanilla, on"),
             Target::SeasonDays => Some("setx value, else vanilla (2 days)"),
             Target::ShuffleSeason => Some("vanilla, no shuffle"),
             Target::WeatherPreview => Some("vanilla, off"),
@@ -225,7 +239,11 @@ impl Target {
             | Target::NightLength
             | Target::Fog
             | Target::Clouds
-            | Target::WetSeasonRain
+            | Target::Storms
+            | Target::Rain
+            | Target::RainWhere
+            | Target::NewSeasonAfter
+            | Target::QuickAfterLoad
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
@@ -461,6 +479,41 @@ const RAIN_CHANCES: &[Choice] = &[
     c("90%", 0.90),
     c("100%", 1.0),
 ];
+
+/// A part of the weather in percent, for the storms and the rain.
+const SHARES: &[Choice] = &[c("0%", 0.0), c("10%", 10.0), c("25%", 25.0), c("50%", 50.0), c("75%", 75.0), c("100%", 100.0)];
+/// The same for fog and clouds, with "less": about half of the game's own.
+const SHARES_LESS: &[Choice] = &[
+    c("less", -1.0),
+    c("0%", 0.0),
+    c("10%", 10.0),
+    c("25%", 25.0),
+    c("50%", 50.0),
+    c("75%", 75.0),
+    c("100%", 100.0),
+];
+/// Off, rare (the wet season's few days), or a chance a day in any season.
+const HURRICANE_LEVELS: &[Choice] = &[
+    c("off", 0.0),
+    c("rare", 1.0),
+    c("10%", 10.0),
+    c("25%", 25.0),
+    c("50%", 50.0),
+    c("75%", 75.0),
+    c("100%", 100.0),
+];
+/// How often a season comes: as the mode has it, never, or this share of the draws.
+const SEASON_CHANCES: &[Choice] = &[
+    c("on", 1.0),
+    c("off", 0.0),
+    c("10%", 10.0),
+    c("25%", 25.0),
+    c("50%", 50.0),
+    c("75%", 75.0),
+    c("100%", 100.0),
+];
+const RAIN_WHERE: &[Choice] = &[c("all seasons", 0.0), c("rainy seasons only", 1.0)];
+const NEW_SEASON_AFTER: &[Choice] = &[c("restart", 0.0), c("every load", 1.0), c("its days only", 2.0)];
 
 const RAIN_LENGTHS: &[Choice] = &[c("x1", 1.0), c("x1.5", 1.5), c("x2", 2.0), c("x3", 3.0)];
 
@@ -1131,12 +1184,62 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "new_season_after",
+        page: Page::Weather,
+        label: "Weather: new season after",
+        about: "When a season is drawn out of turn. Its days only: the last session's season goes on through restarts and loads.",
+        target: Target::NewSeasonAfter,
+        choices: NEW_SEASON_AFTER,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "quick_change_after_load",
+        page: Page::Weather,
+        label: "Weather: quick change on load",
+        about: "The weather follows a new season within seconds after a load, not over a minute.",
+        target: Target::QuickAfterLoad,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "hurricanes",
         page: Page::Weather,
         label: "Weather: hurricanes",
-        about: "Now and then a hurricane for a few hours in the wet season, most likely in September. Missions keep their own weather.",
+        about: "Rare: a few wet-season days. A percentage: the chance of a hurricane day in any season. Missions keep their own weather.",
         target: Target::Hurricanes,
-        choices: SWITCH,
+        choices: HURRICANE_LEVELS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "storms",
+        page: Page::Weather,
+        label: "Weather: thunderstorms",
+        about: "Share of the weather that is thunderstorms. Default: the game's. Over 100% in total with the rest is shared out.",
+        target: Target::Storms,
+        choices: SHARES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain",
+        page: Page::Weather,
+        label: "Weather: rain",
+        about: "Share of the weather that is rain. Default: the game's. Over 100% in total with the rest is shared out.",
+        target: Target::Rain,
+        choices: SHARES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain_where",
+        page: Page::Weather,
+        label: "Weather: rain % applies in",
+        about: "Rainy: Summer 2 and Autumn 1 only; the other seasons keep their rain. Needs a rain share.",
+        target: Target::RainWhere,
+        choices: RAIN_WHERE,
         when: When::Now,
         env: None,
     },
@@ -1144,9 +1247,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "fog",
         page: Page::Weather,
         label: "Weather: fog",
-        about: "Fog and mist from the weather schedule: as the game, less (about half the days keep it), or none (clear instead).",
+        about: "Share of the weather that is fog and mist. Less: about half of the game's own. Default: the game's.",
         target: Target::Fog,
-        choices: &[c("vanilla", 0.0), c("less", 1.0), c("none", 2.0)],
+        choices: SHARES_LESS,
         when: When::Now,
         env: None,
     },
@@ -1154,19 +1257,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "clouds",
         page: Page::Weather,
         label: "Weather: clouds",
-        about: "Cloudy and overcast weather from the schedule: as the game, less (about half the days keep it), or none (clear).",
+        about: "Share of the weather that is cloudy and overcast. Less: about half of the game's own. Default: the game's.",
         target: Target::Clouds,
-        choices: &[c("vanilla", 0.0), c("less", 1.0), c("none", 2.0)],
-        when: When::Now,
-        env: None,
-    },
-    Setting {
-        key: "wet_season_rain",
-        page: Page::Weather,
-        label: "Weather: wet season rain",
-        about: "In the wet season (summer and September): dry spells turn to showers on about half the days (more) or every day (all day).",
-        target: Target::WetSeasonRain,
-        choices: &[c("vanilla", 0.0), c("more", 1.0), c("all day", 2.0)],
+        choices: SHARES_LESS,
         when: When::Now,
         env: None,
     },
@@ -1211,12 +1304,52 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
+        key: "season_winter_1",
+        page: Page::Weather,
+        label: "Season: Winter 1",
+        about: "How often Winter 1 (mid-December, dry) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(0),
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_winter_2",
+        page: Page::Weather,
+        label: "Season: Winter 2",
+        about: "How often Winter 2 (February, dry) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(1),
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_spring_1",
+        page: Page::Weather,
+        label: "Season: Spring 1",
+        about: "How often Spring 1 (March, dry) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(2),
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "season_spring_2",
         page: Page::Weather,
         label: "Season: Spring 2 (tinted light)",
-        about: "Off: Spring 2 (from April) is never picked; its light has a colour tint. No downside, it is a dry season.",
+        about: "How often Spring 2 (April, dry, tinted light) comes. On: as the mode draws it. Off: never. %: that share of draws.",
         target: Target::SeasonOn(3),
-        choices: SWITCH,
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_summer_1",
+        page: Page::Weather,
+        label: "Season: Summer 1",
+        about: "How often Summer 1 (late April, mostly dry) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(4),
+        choices: SEASON_CHANCES,
         when: When::Now,
         env: None,
     },
@@ -1224,9 +1357,29 @@ pub const SETTINGS: &[Setting] = &[
         key: "season_summer_2",
         page: Page::Weather,
         label: "Season: Summer 2 (tinted light)",
-        about: "Off: Summer 2 (from late June) is never picked; its light has a colour tint. Downside: half the rainy season, less rain.",
+        about: "How often Summer 2 (late June, rainy, tinted light) comes. On: as the mode draws it. Off: never. %: that share of draws.",
         target: Target::SeasonOn(5),
-        choices: SWITCH,
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_autumn_1",
+        page: Page::Weather,
+        label: "Season: Autumn 1",
+        about: "How often Autumn 1 (September, rainy) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(6),
+        choices: SEASON_CHANCES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "season_autumn_2",
+        page: Page::Weather,
+        label: "Season: Autumn 2",
+        about: "How often Autumn 2 (late October, mostly dry) comes. On: as the mode draws it. Off: never. %: that share of draws.",
+        target: Target::SeasonOn(7),
+        choices: SEASON_CHANCES,
         when: When::Now,
         env: None,
     },
@@ -1534,8 +1687,9 @@ mod tests {
     fn the_weather_and_time_options_fit_the_menu() {
         let keys = [
             "weather_seasons", "season_days", "shuffle_season", "season_spring_2", "season_summer_2",
-            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "wet_season_rain", "weather_preview", "rain_fix",
-            "day_length", "night_length",
+            "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "storms", "rain", "rain_where",
+            "new_season_after", "quick_change_after_load", "weather_preview", "rain_fix", "day_length", "night_length",
+            "season_winter_1", "season_winter_2", "season_spring_1", "season_summer_1", "season_autumn_1", "season_autumn_2",
         ];
         for key in keys {
             let s = SETTINGS.iter().find(|s| s.key == key).expect(key);

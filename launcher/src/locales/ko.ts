@@ -1698,5 +1698,21 @@ export default {
   "Time: day length": "시간: 낮 길이",
   "Time: night length": "시간: 밤 길이",
   "Season: Spring 2 (tinted light)": "계절: 봄 2 (색조가 있는 조명)",
-  "Season: Summer 2 (tinted light)": "계절: 여름 2 (색조가 있는 조명)"
+  "Season: Summer 2 (tinted light)": "계절: 여름 2 (색조가 있는 조명)",
+  "Weather: new season after": "날씨: 새 계절 시점",
+  "Weather: quick change on load": "날씨: 불러온 뒤 빠른 변화",
+  "Weather: thunderstorms": "날씨: 뇌우",
+  "Weather: rain": "날씨: 비",
+  "Weather: rain % applies in": "날씨: 비 % 적용 대상",
+  "Season: Winter 1": "계절: 겨울 1",
+  "Season: Winter 2": "계절: 겨울 2",
+  "Season: Spring 1": "계절: 봄 1",
+  "Season: Summer 1": "계절: 여름 1",
+  "Season: Autumn 1": "계절: 가을 1",
+  "Season: Autumn 2": "계절: 가을 2",
+  "Rare": "드물게",
+  "All seasons": "모든 계절",
+  "Rainy seasons only": "우기만",
+  "Every load": "불러올 때마다",
+  "Its days only": "일수가 지난 후"
 } satisfies Record<string, string>

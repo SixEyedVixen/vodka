@@ -1737,5 +1737,21 @@ export default {
   "Time: day length": "Время: длина дня",
   "Time: night length": "Время: длина ночи",
   "Season: Spring 2 (tinted light)": "Сезон: весна 2 (оттенок освещения)",
-  "Season: Summer 2 (tinted light)": "Сезон: лето 2 (оттенок освещения)"
+  "Season: Summer 2 (tinted light)": "Сезон: лето 2 (оттенок освещения)",
+  "Weather: new season after": "Погода: Новый сезон после",
+  "Weather: quick change on load": "Погода: Быстрая смена после загрузки",
+  "Weather: thunderstorms": "Погода: Грозы",
+  "Weather: rain": "Погода: Дождь",
+  "Weather: rain % applies in": "Погода: % дождя действует для",
+  "Season: Winter 1": "Сезон: Зима 1",
+  "Season: Winter 2": "Сезон: Зима 2",
+  "Season: Spring 1": "Сезон: Весна 1",
+  "Season: Summer 1": "Сезон: Лето 1",
+  "Season: Autumn 1": "Сезон: Осень 1",
+  "Season: Autumn 2": "Сезон: Осень 2",
+  "Rare": "редко",
+  "All seasons": "всех сезонов",
+  "Rainy seasons only": "только сезона дождей",
+  "Every load": "каждой загрузки",
+  "Its days only": "окончания его дней"
 } satisfies Record<string, string>

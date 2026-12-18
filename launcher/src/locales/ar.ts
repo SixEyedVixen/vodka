@@ -1487,5 +1487,21 @@ export default {
   "Time: day length": "الوقت: طول النهار",
   "Time: night length": "الوقت: طول الليل",
   "Season: Spring 2 (tinted light)": "الموسم: الربيع 2 (إضاءة ملوّنة)",
-  "Season: Summer 2 (tinted light)": "الموسم: الصيف 2 (إضاءة ملوّنة)"
+  "Season: Summer 2 (tinted light)": "الموسم: الصيف 2 (إضاءة ملوّنة)",
+  "Weather: new season after": "الطقس: موسم جديد بعد",
+  "Weather: quick change on load": "الطقس: تغيير سريع بعد التحميل",
+  "Weather: thunderstorms": "الطقس: العواصف الرعدية",
+  "Weather: rain": "الطقس: المطر",
+  "Weather: rain % applies in": "الطقس: نسبة المطر تسري في",
+  "Season: Winter 1": "الموسم: الشتاء 1",
+  "Season: Winter 2": "الموسم: الشتاء 2",
+  "Season: Spring 1": "الموسم: الربيع 1",
+  "Season: Summer 1": "الموسم: الصيف 1",
+  "Season: Autumn 1": "الموسم: الخريف 1",
+  "Season: Autumn 2": "الموسم: الخريف 2",
+  "Rare": "نادر",
+  "All seasons": "كل المواسم",
+  "Rainy seasons only": "المواسم الممطرة فقط",
+  "Every load": "كل تحميل",
+  "Its days only": "انتهاء أيامه"
 } satisfies Record<string, string>

@@ -1724,5 +1724,21 @@ export default {
   "Time: day length": "Temps : durée du jour",
   "Time: night length": "Temps : durée de la nuit",
   "Season: Spring 2 (tinted light)": "Saison : printemps 2 (lumière teintée)",
-  "Season: Summer 2 (tinted light)": "Saison : été 2 (lumière teintée)"
+  "Season: Summer 2 (tinted light)": "Saison : été 2 (lumière teintée)",
+  "Weather: new season after": "Météo : Nouvelle saison après",
+  "Weather: quick change on load": "Météo : Changement rapide après chargement",
+  "Weather: thunderstorms": "Météo : Orages",
+  "Weather: rain": "Météo : Pluie",
+  "Weather: rain % applies in": "Météo : % de pluie valable pour",
+  "Season: Winter 1": "Saison : Hiver 1",
+  "Season: Winter 2": "Saison : Hiver 2",
+  "Season: Spring 1": "Saison : Printemps 1",
+  "Season: Summer 1": "Saison : Été 1",
+  "Season: Autumn 1": "Saison : Automne 1",
+  "Season: Autumn 2": "Saison : Automne 2",
+  "Rare": "Rare",
+  "All seasons": "Toutes les saisons",
+  "Rainy seasons only": "La saison des pluies",
+  "Every load": "Chaque chargement",
+  "Its days only": "La fin de ses jours"
 } satisfies Record<string, string>

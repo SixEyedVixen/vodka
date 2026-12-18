@@ -1487,5 +1487,21 @@ export default {
   "Time: day length": "Zaman: gündüz süresi",
   "Time: night length": "Zaman: gece süresi",
   "Season: Spring 2 (tinted light)": "Mevsim: ilkbahar 2 (renkli ışık)",
-  "Season: Summer 2 (tinted light)": "Mevsim: yaz 2 (renkli ışık)"
+  "Season: Summer 2 (tinted light)": "Mevsim: yaz 2 (renkli ışık)",
+  "Weather: new season after": "Hava: Yeni sezon ne zaman",
+  "Weather: quick change on load": "Hava: Yüklemeden sonra hızlı değişim",
+  "Weather: thunderstorms": "Hava: Fırtınalar",
+  "Weather: rain": "Hava: Yağmur",
+  "Weather: rain % applies in": "Hava: Yağmur % kapsamı",
+  "Season: Winter 1": "Mevsim: Kış 1",
+  "Season: Winter 2": "Mevsim: Kış 2",
+  "Season: Spring 1": "Mevsim: İlkbahar 1",
+  "Season: Summer 1": "Mevsim: Yaz 1",
+  "Season: Autumn 1": "Mevsim: Sonbahar 1",
+  "Season: Autumn 2": "Mevsim: Sonbahar 2",
+  "Rare": "Nadir",
+  "All seasons": "Tüm mevsimler",
+  "Rainy seasons only": "Yalnızca yağışlılar",
+  "Every load": "Her yüklemede",
+  "Its days only": "Günleri bitince"
 } satisfies Record<string, string>

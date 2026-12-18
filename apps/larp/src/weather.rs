@@ -361,20 +361,21 @@ fn vanilla_chosen() -> bool {
 
 /// What F10 changed since the last call (nothing on the first): `.0` the
 /// season mode or the shuffle choice (a new season now), `.1` the seasons
-/// switched on or off (a new season only if the current one is now off). A new
+/// switched on or off or given a chance (a new season only if the current one is now off). A new
 /// rainy season chance counts from the next change on.
 fn menu_choice_changed() -> (bool, bool) {
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
     let mode = u64::from(larp_hle::settings::weather_seasons().unwrap_or(0));
     let shuffles = u64::from(larp_hle::settings::season_shuffles());
-    let allowed = u64::from(larp_hle::settings::seasons_allowed());
-    let key = (mode << 16) | (allowed << 8) | shuffles;
+    // Three bits a season.
+    let seasons = (0..8).fold(0u64, |all, r| all << 3 | u64::from(larp_hle::settings::season(r)));
+    let key = (mode << 32) | (seasons << 8) | shuffles;
     let last = LAST.swap(key, Ordering::AcqRel);
     if last == u64::MAX {
         return (false, false);
     }
-    let draw = (last >> 16) != (key >> 16) || (last & 0xFF) != (key & 0xFF);
-    let mask = ((last >> 8) & 0xFF) != ((key >> 8) & 0xFF);
+    let draw = (last >> 32) != (key >> 32) || (last & 0xFF) != (key & 0xFF);
+    let mask = ((last >> 8) & 0xFF_FFFF) != ((key >> 8) & 0xFF_FFFF);
     (draw, mask)
 }
 
@@ -416,14 +417,74 @@ enum Chooser {
     Florida(f32),
 }
 
+/// A season with the in-game day it was drawn on and the mode that drew it: kept in a
+/// file beside the mod, so that a restart of the game does not draw a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeptSeason {
+    rank: i32,
+    day: i32,
+    bag: SeasonBag,
+}
+
+impl KeptSeason {
+    fn text(self) -> String {
+        format!(
+            "; Dynamic Weather & Seasons: the season now, for the next start. Safe to delete.\r\nseason = {}\r\nday = {}\r\nmode = {:?}\r\n",
+            self.rank, self.day, self.bag
+        )
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let get = |key: &str| {
+            text.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == key).map(|(_, v)| v.trim())
+        };
+        let bag = match get("mode")? {
+            "Florida" => SeasonBag::Florida,
+            "Mixed" => SeasonBag::Mixed,
+            _ => return None,
+        };
+        let rank = get("season")?.parse().ok().filter(|r| (0..MAX_SUBSEASONS as i32).contains(r))?;
+        Some(Self { rank, day: get("day")?.parse().ok()?, bag })
+    }
+}
+
+static KEPT_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Takes the season of the last session from `path`, and keeps it there from now on.
+pub(crate) fn keep_season_in(path: std::path::PathBuf) {
+    let kept = std::fs::read_to_string(&path).ok().and_then(|text| KeptSeason::read(&text));
+    if let Ok(mut plan) = season_plan().lock() {
+        plan.kept = kept;
+    }
+    let _ = KEPT_FILE.set(path);
+}
+
+/// Not on the title's thread: a slow disk would be a hitch.
+fn keep_season(kept: KeptSeason) {
+    let Some(path) = KEPT_FILE.get() else { return };
+    let _ = std::thread::Builder::new().spawn(move || {
+        let tmp = path.with_extension("season.tmp");
+        if let Err(e) = std::fs::write(&tmp, kept.text()).and_then(|()| std::fs::rename(&tmp, path)) {
+            tracing::warn!("weather: the season is not kept: {e}");
+        }
+    });
+}
+
 /// The first season of a session only waits for the clock to hold this long, so
 /// that it comes in with the loading.
 const FIRST_SEASON_SETTLE: Duration = Duration::from_secs(1);
 
 struct SeasonPlan {
+    /// The season held when the game was last closed, for the first draw.
+    kept: Option<KeptSeason>,
     bag: Vec<i32>,
     /// The seasons it may pick (bit = rank; the F10 season switches).
     allowed: u8,
+    /// The seasons that come exactly this often, in 100.
+    shares: [Option<u32>; MAX_SUBSEASONS],
+    /// A shuffle or another choice asked for this draw: not the season now, if
+    /// there is another.
+    asked: bool,
     current: i32,
     last_day: i32,
     rng: u64,
@@ -434,8 +495,11 @@ struct SeasonPlan {
 impl SeasonPlan {
     fn new(seed: u64) -> Self {
         Self {
+            kept: None,
             bag: Vec::new(),
             allowed: ALL_SEASONS,
+            shares: [None; MAX_SUBSEASONS],
+            asked: false,
             current: -1,
             last_day: i32::MIN,
             rng: seed | 1,
@@ -505,11 +569,73 @@ impl SeasonPlan {
         w.iter().rposition(|&wi| wi > 0.0).map_or(0, |r| r as i32)
     }
 
+    /// Right after the first draw of a session: the season of the last one in its place,
+    /// while its days last. Not for an older or a much later save, another mode, a season
+    /// switched off since, or a draw that was asked for.
+    fn kept_instead(&mut self, bag: SeasonBag, weather_day: i32, days: i32) -> Option<KeptSeason> {
+        let kept = self.kept.take()?;
+        let lasts = (-1..days).contains(&weather_day.saturating_sub(kept.day));
+        let on = self.allowed & (1 << kept.rank) != 0 && self.shares[kept.rank as usize] != Some(0);
+        if kept.bag != bag || !lasts || !on {
+            return None;
+        }
+        self.current = kept.rank;
+        self.last_day = kept.day.min(weather_day);
+        Some(kept)
+    }
+
+    /// Draws anew at the next call, as at the start of the game.
+    fn forget(&mut self) {
+        self.current = -1;
+        self.last_day = i32::MIN;
+    }
+
     /// Draws anew at the next call (the F10 choices changed), as after loading.
     fn redraw(&mut self) {
         self.current = -1;
         self.last_day = i32::MIN;
         self.bag.clear();
+        self.asked = true;
+        self.kept = None;
+    }
+
+    /// One of the seasons with a chance of their own; `None`: the mode draws,
+    /// among the others.
+    fn share_next(&mut self, from: i32) -> Option<i32> {
+        let asked = std::mem::take(&mut self.asked);
+        if self.shares.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut shares = self.shares.map(|s| s.unwrap_or(0));
+        // What is left of 100 goes to the others, if there are any.
+        let mut rest = 100u32.saturating_sub(shares.iter().sum());
+        if (0..8).all(|r| self.allowed & (1 << r) == 0 || self.shares[r].is_some()) {
+            rest = 0;
+        }
+        if asked && let Some(now) = usize::try_from(from).ok().filter(|&r| r < MAX_SUBSEASONS) {
+            let others = rest + shares.iter().enumerate().filter(|s| s.0 != now).map(|s| s.1).sum::<u32>();
+            if others > 0 {
+                shares[now] = 0;
+            }
+        }
+        let total = rest + shares.iter().sum::<u32>();
+        if total == 0 {
+            return None;
+        }
+        let mut x = self.next_u32() % total;
+        for (rank, &share) in shares.iter().enumerate() {
+            if x < share {
+                return Some(rank as i32);
+            }
+            x -= share;
+        }
+        None
+    }
+
+    /// The seasons the mode may draw: the allowed ones without a chance of their own.
+    fn others(&self) -> u8 {
+        let others = (0..8).filter(|&r| self.shares[r].is_none()).fold(0, |m, r| m | 1 << r) & self.allowed;
+        if others == 0 { self.allowed } else { others }
     }
 
     /// The season wanted on `weather_day` (days counted from the change hour), changing
@@ -543,11 +669,17 @@ impl SeasonPlan {
         if due {
             let first = self.current < 0;
             let avoid = if first { cur_rank } else { self.current };
-            self.current = match chooser {
-                Chooser::Bag(source) => self.draw(avoid, source),
-                Chooser::Jump(chance) => self.florida_next(avoid, chance, true),
-                Chooser::Florida(chance) => self.florida_next(avoid, chance, first),
-            };
+            self.current = self.share_next(avoid).unwrap_or_else(|| {
+                let others = self.others();
+                let allowed = std::mem::replace(&mut self.allowed, others);
+                let next = match chooser {
+                    Chooser::Bag(source) => self.draw(avoid, source),
+                    Chooser::Jump(chance) => self.florida_next(avoid, chance, true),
+                    Chooser::Florida(chance) => self.florida_next(avoid, chance, first),
+                };
+                self.allowed = allowed;
+                next
+            });
             self.last_day = weather_day;
         } else if weather_day < self.last_day {
             // Back by one day (e.g. the hour stepped back over the change hour): keep
@@ -609,6 +741,10 @@ struct SeasonGate {
 
 /// How long after a load's first free tick a season may still change.
 const GATE_LOAD: Duration = Duration::from_secs(5);
+/// So long at most, if the season is still another one.
+const GATE_LOAD_MOST: Duration = Duration::from_secs(60);
+/// Not before this.
+const GATE_LOAD_FIRST: Duration = Duration::from_millis(1500);
 /// The same after the title put its own season back, or the clock jumped.
 const GATE_JUMP: Duration = Duration::from_secs(3);
 /// The clock moving this far between two ticks is a jump (sleep, a skip).
@@ -656,11 +792,17 @@ impl SeasonGate {
         } else if self.indoors_since.is_none() {
             self.indoors_since = Some(k.now);
         }
+        self.chosen |= k.chosen;
         if self.loaded && k.quiet {
             let since = *self.quiet_since_load.get_or_insert(k.now);
-            self.loaded = k.now.saturating_duration_since(since) < GATE_LOAD;
+            let since = k.now.saturating_duration_since(since);
+            // Our own change is not over in that time where the title put its own back.
+            self.loaded = since < GATE_LOAD || (k.want != k.cur && since < GATE_LOAD_MOST);
+            // The title sets the save's season 0.6 s after the first tick (his log).
+            if since < GATE_LOAD_FIRST {
+                return None;
+            }
         }
-        self.chosen |= k.chosen;
         if k.want == k.cur {
             self.chosen = false;
             self.waiting = false;
@@ -673,7 +815,7 @@ impl SeasonGate {
         let why = if self.chosen {
             GATE_CHOSEN
         } else if self.loaded {
-            "after a load"
+            GATE_LOADED
         } else if within(self.flipped_at, GATE_JUMP) {
             "the title had put its own back"
         } else if within(self.jumped_at, GATE_JUMP) {
@@ -697,8 +839,13 @@ impl SeasonGate {
     }
 }
 
+/// A save was loaded: a new season, if so chosen.
+static DRAW_BY_LOAD: AtomicBool = AtomicBool::new(false);
+
 /// [`SeasonGate::step`]'s reason for a choice made in F10.
 const GATE_CHOSEN: &str = "chosen in F10";
+/// And for the moment a save was loaded.
+const GATE_LOADED: &str = "after a load";
 
 /// Day debounce for the Florida year (same reason as in `SeasonPlan`).
 #[derive(Default)]
@@ -1511,10 +1658,12 @@ unsafe fn fade_to_schedule(t: &At, clk: &DateTime, fade_sec: f32, lock: bool) ->
         let mut eval_out = WeatherEvalOut::default();
         t.eval_dynamic_at_date(&mut probe_copy, &mut sd_state, &mut eval_out);
 
+        // What the menu's choices show it as, so the fade ends where it stays.
+        let shown = climate::shown_as(t, eval_out.next_type);
         if lock {
             t.lock_mutex();
         }
-        t.start_overtime_weather(eval_out.next_type, fade_sec, 0);
+        t.start_overtime_weather(shown, fade_sec, 0);
         if lock {
             t.unlock_mutex();
         }
@@ -1650,6 +1799,7 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
     let ret = orig(save_buf);
     climate::on_load();
     STORY_RECHECK.store(true, Ordering::Release);
+    DRAW_BY_LOAD.store(true, Ordering::Release);
     crate::sky::on_load();
     PENDING_SEASON_SYNC.store(true, Ordering::Release);
     if let Ok(mut wd) = watchdog().lock() {
@@ -1687,8 +1837,11 @@ unsafe fn release_weather_lock_on_game_thread(t: &At, reason: &str) {
 
 /// Seconds the weather takes to follow a season switch.
 const SEASON_FADE_SEC: f32 = 60.0;
-/// The same for a season chosen or shuffled in F10.
+/// The same for a season chosen or shuffled in F10, and after a load: a minute of it was
+/// seen, with rain coming and going.
 const SEASON_FADE_CHOSEN_SEC: f32 = 5.0;
+/// After a load, at its quickest.
+const SEASON_FADE_LOAD_SEC: f32 = 2.0;
 
 unsafe fn sync_season_on_game_thread(t: &At, target_rank: i32, clk: &DateTime, fade_sec: f32, why: &str) {
     if !(0..MAX_SUBSEASONS as i32).contains(&target_rank) {
@@ -1833,6 +1986,7 @@ extern "system" fn hook_update_dynamic() {
             SeasonMode::Random { days, bag } => season_plan().lock().ok().map(|mut plan| {
                 // A new season mode or a shuffle in F10: a new season at once.
                 plan.allowed = larp_hle::settings::seasons_allowed();
+                plan.shares = larp_hle::settings::season_shares();
                 let now_off = |r: i32| (0..8).contains(&r) && plan.allowed & (1 << r) == 0;
                 if draw || (mask && (now_off(cur_rank) || now_off(plan.current))) {
                     plan.redraw();
@@ -1840,6 +1994,9 @@ extern "system" fn hook_update_dynamic() {
                 } else if mask {
                     // A season switched on or off elsewhere: the bag is drawn anew.
                     plan.bag.clear();
+                }
+                if DRAW_BY_LOAD.swap(false, Ordering::AcqRel) && larp_hle::settings::season_by_load() {
+                    plan.forget();
                 }
                 let chooser = match bag {
                     SeasonBag::Florida => Chooser::Florida(rain_chance()),
@@ -1849,11 +2006,32 @@ extern "system" fn hook_update_dynamic() {
                         None => Chooser::Bag(&SEASON_BAG),
                     },
                 };
-                let (r, changed) = plan.wanted(weather_day, days, cur_rank, Instant::now(), chooser);
+                let (mut r, changed) = plan.wanted(weather_day, days, cur_rank, Instant::now(), chooser);
+                // The first of this session: rather the one the last session had.
+                let kept = if !changed {
+                    None
+                } else if larp_hle::settings::keep_season() {
+                    plan.kept_instead(bag, weather_day, days)
+                } else {
+                    // Not at a later draw either, once it is switched on.
+                    plan.kept = None;
+                    None
+                };
+                if let Some(kept) = kept {
+                    r = kept.rank;
+                    tracing::info!(
+                        "weather: season override: rank {r} of the last session goes on, since in-game day {} (now {weather_day})",
+                        kept.day
+                    );
+                } else if changed {
+                    keep_season(KeptSeason { rank: r, day: weather_day, bag });
+                }
                 // Nothing drawn yet: hold the current season (and keep the story sync off).
                 let r = if r < 0 { cur_rank } else { r };
-                if changed {
+                if changed && kept.is_none() {
+                    let own = usize::try_from(r).ok().and_then(|i| plan.shares.get(i).copied().flatten());
                     let how = match chooser {
+                        _ if own.is_some() => format!("its own chance {}%", own.unwrap_or(0)),
                         Chooser::Bag(_) => "from the bag".to_owned(),
                         Chooser::Florida(c) | Chooser::Jump(c) => format!("rain chance {:.0}%", c * 100.0),
                     };
@@ -2097,8 +2275,12 @@ extern "system" fn hook_update_dynamic() {
         crate::sky::refresh_status();
 
         if let Some((target_rank, why)) = sync_target {
-            // A choice made in F10 shows at once; any other change comes in slowly.
-            let fade_sec = if why == GATE_CHOSEN { SEASON_FADE_CHOSEN_SEC } else { SEASON_FADE_SEC };
+            // A choice made in F10 shows at once, and a load if so chosen; any other change comes in slowly.
+            let fade_sec = match why {
+                GATE_CHOSEN => SEASON_FADE_CHOSEN_SEC,
+                GATE_LOADED if larp_hle::settings::quick_after_load() => SEASON_FADE_LOAD_SEC,
+                _ => SEASON_FADE_SEC,
+            };
             sync_season_on_game_thread(t, target_rank, &clk, fade_sec, why);
             DIAG_AFTER_SWITCH.store(true, Ordering::Release);
         }
@@ -2373,6 +2555,47 @@ mod tests {
         assert!(wet * 100 / 1000 >= 40, "wet seasons only {wet} of 1000");
     }
 
+    /// Seasons with a chance of their own come that often; the mode draws the rest.
+    #[test]
+    fn seasons_come_as_often_as_asked() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let run = |allowed: u8, set: &[(usize, u32)], chooser: Chooser, shuffle: bool| {
+            let mut plan = SeasonPlan::new(99);
+            plan.allowed = allowed;
+            set.iter().for_each(|&(r, n)| plan.shares[r] = Some(n));
+            let (mut seen, mut same, mut prev) = ([0.0f32; 8], 0, 3);
+            for day in 0..8000 {
+                if shuffle {
+                    plan.redraw();
+                }
+                let t = t0 + Duration::from_secs(100 * day as u64);
+                plan.wanted(day, 1, prev, t, chooser);
+                let (r, changed) = plan.wanted(day, 1, prev, t + Duration::from_secs(6), chooser);
+                assert!(changed);
+                same += i32::from(r == prev);
+                prev = r;
+                seen[r as usize] += 100.0 / 8000.0;
+            }
+            (seen, same)
+        };
+        for chooser in [Chooser::Bag(&SEASON_BAG), Chooser::Florida(0.35), Chooser::Jump(0.5)] {
+            let (seen, _) = run(0xFF, &[(5, 50), (0, 10)], chooser, false);
+            assert!((seen[5] - 50.0).abs() < 2.5 && (seen[0] - 10.0).abs() < 2.5, "{seen:?}");
+            assert!((1..5).all(|r| seen[r] > 0.0));
+            let (seen, _) = run(0xFF, &[(5, 100)], chooser, false);
+            assert!(seen[5] > 99.9, "{seen:?}");
+            let (seen, _) = run(0xFF, &[(5, 100), (6, 100)], chooser, false);
+            assert!((seen[5] - 50.0).abs() < 2.5 && (seen[6] - 50.0).abs() < 2.5);
+            // The others off: shared out between the two.
+            let (seen, _) = run(0b0110_0000, &[(5, 10), (6, 10)], chooser, false);
+            assert!((seen[5] - 50.0).abs() < 2.5 && seen[5] + seen[6] > 99.9);
+            // A shuffle never gives the season there is, while there is another.
+            assert_eq!(run(0xFF, &[(5, 75), (6, 25)], chooser, true).1, 0);
+            assert!(run(0xFF, &[(5, 100)], chooser, true).0[5] > 99.9);
+        }
+    }
+
     /// A clock flickering between two days never draws; days and older saves do.
     #[test]
     fn a_season_changes_only_when_it_is_not_seen() {
@@ -2392,8 +2615,12 @@ mod tests {
         let mut g = SeasonGate::new();
         // Not quiet yet (loading), then quiet: at once, for a few seconds.
         assert_eq!(g.step(GateTick { quiet: false, ..k(0, 4, 2) }), None);
-        assert_eq!(g.step(k(60, 4, 2)), Some("after a load"));
-        assert_eq!(g.step(k(61, 4, 4)), None);
+        assert_eq!(g.step(k(60, 4, 2)), None, "the save's own season comes first");
+        assert_eq!(g.step(k(62, 4, 2)), Some("after a load"));
+        // 18:49:18 in his log: put back while the weather was still fading.
+        assert_eq!(g.step(GateTick { quiet: false, ..k(63, 4, 1) }), None);
+        assert_eq!(g.step(k(67, 4, 1)), Some("after a load"));
+        assert_eq!(g.step(k(68, 4, 4)), None);
         // By day, outside: a new season waits, however long.
         for s in 70..200 {
             assert_eq!(g.step(k(s, 5, 4)), None, "{s}");
@@ -2422,8 +2649,50 @@ mod tests {
         assert_eq!(g.step(GateTick { want: 7, cur: 6, ..slept(242) }), None);
         // A load opens it again.
         g.on_load();
-        assert_eq!(g.step(slept(250)), Some("after a load"));
-        assert_eq!(g.step(slept(256)), None);
+        assert_eq!(g.step(slept(250)), None);
+        assert_eq!(g.step(slept(252)), Some("after a load"));
+        assert_eq!(g.step(GateTick { cur: 5, ..slept(256) }), None);
+        assert_eq!(g.step(GateTick { want: 6, cur: 5, ..slept(262) }), None);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_season() {
+        use super::{KeptSeason, SeasonBag};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let kept = KeptSeason { rank: 6, day: 14, bag: SeasonBag::Florida };
+        assert_eq!(KeptSeason::read(&kept.text()), Some(kept));
+        for junk in ["", "season = 9\nday = 1\nmode = Florida", "season = 1\nday = x\nmode = Mixed", "season = 1\nday = 1"] {
+            assert_eq!(KeptSeason::read(junk), None, "{junk}");
+        }
+        let start = |day: i32, bag, change: fn(&mut SeasonPlan)| {
+            let mut plan = SeasonPlan::new(7);
+            plan.kept = Some(kept);
+            change(&mut plan);
+            plan.wanted(day, 2, 1, t0, Chooser::Florida(0.35));
+            assert!(plan.wanted(day, 2, 1, t0 + Duration::from_secs(2), Chooser::Florida(0.35)).1);
+            (plan.kept_instead(bag, day, 2), plan)
+        };
+        for day in [13, 14, 15] {
+            let (got, mut plan) = start(day, SeasonBag::Florida, |_| ());
+            assert_eq!((got, plan.current), (Some(kept), 6));
+            assert_eq!(plan.wanted(day, 2, 6, t0 + Duration::from_secs(3), Chooser::Florida(0.35)), (6, false));
+            assert_eq!(plan.kept_instead(SeasonBag::Florida, day, 2), None, "once");
+        }
+        // Its two days still end on day 16.
+        let (_, mut plan) = start(15, SeasonBag::Florida, |_| ());
+        plan.wanted(16, 2, 6, t0 + Duration::from_secs(10), Chooser::Florida(0.35));
+        assert!(plan.wanted(16, 2, 6, t0 + Duration::from_secs(20), Chooser::Florida(0.35)).1);
+        // A load, where each one is to bring another.
+        let (_, mut plan) = start(14, SeasonBag::Florida, |_| ());
+        plan.forget();
+        let (next, changed) = plan.wanted(14, 2, 6, t0 + Duration::from_secs(30), Chooser::Florida(0.35));
+        assert!(changed && (0..8).contains(&next));
+        assert_eq!(start(16, SeasonBag::Florida, |_| ()).0, None, "over");
+        assert_eq!(start(10, SeasonBag::Florida, |_| ()).0, None, "an older save");
+        assert_eq!(start(14, SeasonBag::Mixed, |_| ()).0, None, "another mode");
+        assert_eq!(start(14, SeasonBag::Florida, |p| p.allowed = !(1 << 6)).0, None, "switched off");
+        assert_eq!(start(14, SeasonBag::Florida, |p| p.redraw()).0, None, "shuffled");
     }
 
     #[test]

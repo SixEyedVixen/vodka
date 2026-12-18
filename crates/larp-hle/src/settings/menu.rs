@@ -1188,7 +1188,11 @@ fn show(s: &mut State) {
             | Target::NightLength
             | Target::Fog
             | Target::Clouds
-            | Target::WetSeasonRain
+            | Target::Storms
+            | Target::Rain
+            | Target::RainWhere
+            | Target::NewSeasonAfter
+            | Target::QuickAfterLoad
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview

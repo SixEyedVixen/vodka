@@ -1722,5 +1722,21 @@ export default {
   "Time: day length": "時間：白天長度",
   "Time: night length": "時間：夜晚長度",
   "Season: Spring 2 (tinted light)": "季節：春季 2（偏色光照）",
-  "Season: Summer 2 (tinted light)": "季節：夏季 2（偏色光照）"
+  "Season: Summer 2 (tinted light)": "季節：夏季 2（偏色光照）",
+  "Weather: new season after": "天氣：新季節於",
+  "Weather: quick change on load": "天氣：載入後快速切換",
+  "Weather: thunderstorms": "天氣：雷暴",
+  "Weather: rain": "天氣：降雨",
+  "Weather: rain % applies in": "天氣：降雨比例適用於",
+  "Season: Winter 1": "季節：冬季 1",
+  "Season: Winter 2": "季節：冬季 2",
+  "Season: Spring 1": "季節：春季 1",
+  "Season: Summer 1": "季節：夏季 1",
+  "Season: Autumn 1": "季節：秋季 1",
+  "Season: Autumn 2": "季節：秋季 2",
+  "Rare": "少見",
+  "All seasons": "所有季節",
+  "Rainy seasons only": "僅雨季",
+  "Every load": "每次載入",
+  "Its days only": "僅其天數結束後"
 } satisfies Record<string, string>
