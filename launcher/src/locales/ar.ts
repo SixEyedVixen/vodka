@@ -1521,5 +1521,7 @@ export default {
   "Thunderstorm": "عاصفة رعدية",
   "Thunder & lightning": "رعد وبرق",
   "Tropical storm": "عاصفة استوائية",
-  "Hurricane": "إعصار"
+  "Hurricane": "إعصار",
+  "Weather: dry season rain": "الطقس: المطر في المواسم الجافة",
+  "Weather: change after sleep": "الطقس: التغيير بعد النوم"
 } satisfies Record<string, string>

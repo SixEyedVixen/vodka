@@ -1521,5 +1521,7 @@ export default {
   "Thunderstorm": "Gök gürültülü fırtına",
   "Thunder & lightning": "Gök gürültüsü ve şimşek",
   "Tropical storm": "Tropikal fırtına",
-  "Hurricane": "Kasırga"
+  "Hurricane": "Kasırga",
+  "Weather: dry season rain": "Hava: Kurak mevsimde yağmur",
+  "Weather: change after sleep": "Hava: Uykudan sonra geçiş"
 } satisfies Record<string, string>

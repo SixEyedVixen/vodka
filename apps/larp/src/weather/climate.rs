@@ -12,19 +12,21 @@
 //!   it runs half as fast again until it has caught up. The save always gets
 //!   the title's own offset ([`before_save`]), never ours.
 //! - **Hurricanes.** On some days of the wet season (rank 5 rarely, rank 6
-//!   more often), a hurricane is brought in for a few hours with the title's
-//!   own overtime weather (as a script would), and handed back to the
-//!   schedule after. Missions and scripts keep their own weather.
+//!   more often), for a few hours each weather the schedule brings in is shown
+//!   as the hurricane ([`remap_types`]): it comes and goes with the schedule's
+//!   own blend, never at once (the overtime weather skips to its end in this
+//!   build). After a load or a wake-up it is there at once, unseen. Missions
+//!   and scripts keep their own weather.
 //! - **Weather types.** Right after the title's update has picked the two
 //!   current weathers, another can be shown in its place ([`remap_types`]), the
 //!   way the title itself puts a script's override there: so much of the
 //!   weather is storms, rain, fog or clouds. It is drawn once per weather type and day, and stays for
-//!   as long as that type is on; a new choice fades in.
+//!   as long as that type is on; a new choice comes with the next weather.
 
 use std::sync::Mutex;
 
 use super::{
-    At, DateTime, SeasonDayState, WeatherEvalOut, add_shifted_offset, clock_is_valid, get, get_active_preset_count,
+    At, DateTime, SeasonDayState, WeatherEvalOut, add_shifted_offset, clock_is_valid, get,
     get_f32_atomic, put, put_f32_atomic,
 };
 use larp_hle::settings::{Hurricanes, Types};
@@ -48,8 +50,10 @@ const WET_FROM: f32 = 0.5;
 /// counted for the longer rain.
 const MAX_STEP_SEC: i32 = 600;
 
-/// Seconds the hurricane takes to come in and to go.
-const HURRICANE_FADE_SEC: f32 = 60.0;
+/// Seconds a weather picked or stepped to in F10 takes to come in, and to go back to
+/// the schedule when it is let go: a slow blend, never a cut.
+const PREVIEW_FADE_SEC: f32 = 30.0;
+
 
 #[derive(Default)]
 struct Climate {
@@ -64,8 +68,6 @@ struct Climate {
     offset_mine: Option<f32>,
     /// Non-zero while a weather-clock save hook is serializing `own_offset`.
     save_depth: u32,
-    /// The hurricane on now (its weather type), and the day it is for.
-    hurricane: Option<(i32, i32)>,
     hurricane_missing_warned: bool,
     /// The preview tool: its list (type, kind, name), where it is, the type it
     /// shows, and the count of F10 changes it has followed.
@@ -81,6 +83,15 @@ struct Climate {
     types: Option<Types>,
     /// What was drawn for the types on now: (type, season, shown instead).
     drawn: Vec<(i32, i32, Option<Look>)>,
+    /// Florida overhaul, winter: the last in-game second (since 1970) a wet
+    /// weather was on; no new rain for `WINTER_DRY_SEC` after it.
+    last_winter_wet: Option<i64>,
+    /// A shuffle's move of the schedule by whole days, on top of the title's own
+    /// time offset (with the longer rain's; never in a save).
+    shuffle_days: i32,
+    /// A shuffle was just made: the title's offset put back to its own by the
+    /// season switch is expected, not a reason to drop the days.
+    shuffled: bool,
 }
 
 static CLIMATE: Mutex<Option<Climate>> = Mutex::new(None);
@@ -97,17 +108,17 @@ pub(super) struct Now {
     pub quiet: bool,
     /// A mission or a cutscene preset owns the weather.
     pub mission: bool,
-    pub force_type: i32,
-    /// The weather an overtime change is going to (-1: none).
-    pub over_type: i32,
-    pub cur_rank: i32,
 }
 
-/// Whether `force_type` is held by this module, a hurricane or the preview tool
-/// (the watchdog leaves it: each lets itself go).
+/// Whether `force_type` is held by this module's preview tool (the watchdog
+/// leaves it: it lets itself go).
 pub(super) fn holds(force_type: i32) -> bool {
-    force_type >= 0
-        && with(|c| c.hurricane.is_some_and(|(ty, _)| ty == force_type) || c.preview == Some(force_type))
+    force_type >= 0 && with(|c| c.preview == Some(force_type))
+}
+
+/// What the menu's weather choices are now, with the season mode they go by.
+fn types_now() -> Types {
+    Types { florida: super::florida_mode(), ..larp_hle::settings::weather_types() }
 }
 
 /// The F10 line's part for these options (empty when all are as the game).
@@ -136,7 +147,7 @@ pub(super) fn status() -> String {
         out.push_str(&format!("   Off: {}", off.join(", ")));
     }
     if larp_hle::settings::hurricanes() != Hurricanes::Off {
-        out.push_str(if with(|c| c.hurricane.is_some()) { "   Hurricane!" } else { "   Hurricanes on" });
+        out.push_str(if with(|c| c.drawn.iter().any(|d| d.2 == Some(Look::Hurricane))) { "   Hurricane!" } else { "   Hurricanes on" });
     }
     with(|c| {
         if let Some(ty) = c.preview
@@ -173,7 +184,6 @@ pub(super) unsafe fn tick(t: &At, now: &Now) {
         day_night(t, now);
         longer_rain(t, now);
         preview(t, now);
-        hurricanes(t, now);
         new_types(t, now);
     }
 }
@@ -260,7 +270,7 @@ unsafe fn preview(t: &At, now: &Now) {
     unsafe {
         if let Some((ty, at, of, kind, name)) = show {
             t.lock_mutex();
-            t.start_overtime_weather(ty as u32, 1.0, 1);
+            t.start_overtime_weather(ty as u32, PREVIEW_FADE_SEC, 1);
             t.unlock_mutex();
             tracing::info!(
                 "weather: preview {at}/{of}: type #{ty}, kind {kind:#010x} ({}), {} types in all",
@@ -269,7 +279,7 @@ unsafe fn preview(t: &At, now: &Now) {
             );
         }
         if release {
-            back_to_schedule(t, &now.clk, 5.0);
+            back_to_schedule(t, &now.clk, PREVIEW_FADE_SEC);
         }
     }
 }
@@ -328,7 +338,8 @@ unsafe fn day_night(t: &At, now: &Now) {
     });
 }
 
-/// Holds the weather schedule back while it is wet (see the module's notes).
+/// Holds the weather schedule back while it is wet (see the module's notes),
+/// and moves it on by a shuffle's days: both on top of the title's own time offset.
 unsafe fn longer_rain(t: &At, now: &Now) {
     let g = &t.w.globals;
     let addr = t.g(g.time_offset);
@@ -345,33 +356,40 @@ unsafe fn longer_rain(t: &At, now: &Now) {
             if c.drift_sec > 0.0 {
                 tracing::debug!("weather: longer rain: the time offset was set elsewhere; starting over");
             }
+            if c.offset_mine.is_some() && c.shuffle_days != 0 && !c.shuffled {
+                tracing::info!("weather: shuffle: the time offset was set elsewhere; its {} day(s) dropped", c.shuffle_days);
+                c.shuffle_days = 0;
+                c.drawn.clear();
+            }
             c.own_offset = Some(cur);
             c.offset_mine = None;
             c.drift_sec = 0.0;
         }
+        c.shuffled = false;
         let step = c.last_clock.map_or(0, |last| unsafe { t.diff_seconds(&last, &now.clk) });
         c.last_clock = Some(now.clk);
-        if !(1..=MAX_STEP_SEC).contains(&step) || !now.quiet {
-            return;
-        }
-        let step = step as f32;
         let before = c.drift_sec;
-        if length > 1.0 && wet >= WET_FROM {
-            c.drift_sec = (c.drift_sec + step * (1.0 - 1.0 / length)).min(MAX_DRIFT_SEC);
-        } else if c.drift_sec > 0.0 && wet < WET_FROM {
-            c.drift_sec = (c.drift_sec - step * CATCH_UP).max(0.0);
-        }
-        if c.drift_sec == before {
-            return;
+        if (1..=MAX_STEP_SEC).contains(&step) && now.quiet {
+            let step = step as f32;
+            if length > 1.0 && wet >= WET_FROM {
+                c.drift_sec = (c.drift_sec + step * (1.0 - 1.0 / length)).min(MAX_DRIFT_SEC);
+            } else if c.drift_sec > 0.0 && wet < WET_FROM {
+                c.drift_sec = (c.drift_sec - step * CATCH_UP).max(0.0);
+            }
         }
         let own = c.own_offset.unwrap_or(cur);
-        let want = own - c.drift_sec / 86_400.0;
+        let want = own - c.drift_sec / 86_400.0 + c.shuffle_days as f32;
+        if want.to_bits() == cur.to_bits() {
+            return;
+        }
         unsafe { put_f32_atomic(addr, want) };
         c.offset_mine = Some(want);
-        if before == 0.0 {
-            tracing::info!(length, "weather: longer rain: holding the rain");
-        } else if c.drift_sec == 0.0 {
-            tracing::info!("weather: longer rain: the schedule has caught up");
+        if c.drift_sec != before {
+            if before == 0.0 {
+                tracing::info!(length, "weather: longer rain: holding the rain");
+            } else if c.drift_sec == 0.0 {
+                tracing::info!("weather: longer rain: the schedule has caught up");
+            }
         }
     });
 }
@@ -388,6 +406,7 @@ pub(super) unsafe fn before_save(t: &At) -> Option<f32> {
         if c.save_depth != 1 {
             return None;
         }
+        // The longer rain's and the shuffle's offset never go into a save: the title's own does.
         let mine = c.offset_mine?;
         let own = c.own_offset?;
         let cur = unsafe { get_f32_atomic(addr) };
@@ -419,15 +438,30 @@ pub(super) unsafe fn after_save(t: &At, mine: Option<f32>) {
     });
 }
 
+/// A shuffle: the weather schedule moves 1 to 28 days on from the title's own
+/// (by the time offset, from the next tick on, as the longer rain), so the new
+/// season shows another day's weather. Returns the days.
+pub(super) fn shift_day(seed: u64) -> i32 {
+    with(|c| {
+        let by = 1 + (dice(c.shuffle_days, 0, seed) % 28) as i32;
+        c.shuffle_days = by;
+        c.drawn.clear();
+        // The season switch right after puts the title's offset back to its own
+        // (his log): that is not someone else's, the days go on top of it.
+        c.shuffled = true;
+        by
+    })
+}
+
 /// A save was loaded: its offset and weather are the title's own.
 pub(super) fn on_load() {
     with(|c| {
         // `scale_mine` stays: the minute scale is not in the save, ours lives on.
         c.offset_mine = None;
         c.own_offset = None;
+        c.shuffle_days = 0;
         c.drift_sec = 0.0;
         c.last_clock = None;
-        c.hurricane = None;
         c.preview = None;
         c.pick_held = false;
         c.preview_list.clear();
@@ -444,6 +478,49 @@ fn dice(day: i32, ty: i32, salt: u64) -> u32 {
     ((x ^ (x >> 33)) >> 32) as u32
 }
 
+/// Florida overhaul: parts in 100 of rain and of storms in each season (by
+/// rank) where the menu leaves them at the game's, so every season can be wet,
+/// winter least (rain on about one day in four, with the 48 h pause). `None`: the season's own (the wet season, Summer 2 and Autumn 1).
+const FLORIDA_RAIN: [Option<u32>; 8] = [Some(5), Some(5), Some(7), Some(10), Some(15), None, None, Some(10)];
+const FLORIDA_STORMS: [Option<u32>; 8] = [Some(1), Some(1), Some(2), Some(3), Some(5), None, None, Some(2)];
+
+/// Florida overhaul, winter: after a rainy spell no new one for 48 in-game hours.
+const WINTER_DRY_SEC: i64 = 48 * 3600;
+/// A spell still going on: wet weather this recent counts as the same one.
+const WINTER_SAME_SPELL_SEC: i64 = 3600;
+/// In those 48 hours a new rain still comes this often (parts in 100 of the
+/// rain that would have come).
+const WINTER_DRY_SLIP: u32 = 10;
+
+/// Winter 1 and Winter 2.
+fn winter(rank: i32) -> bool {
+    rank == 0 || rank == 1
+}
+
+/// Whether a new rain in winter waits at in-game second `now`, the last wet
+/// weather having been on at `last`.
+fn winter_rain_waits(now: i64, last: Option<i64>) -> bool {
+    last.is_some_and(|l| (WINTER_SAME_SPELL_SEC..WINTER_DRY_SEC).contains(&(now - l)))
+}
+
+/// The in-game time in seconds since 1970.
+///
+/// # Safety
+/// As [`shown_in`].
+unsafe fn game_sec(t: &At, clk: &DateTime) -> i64 {
+    i64::from(unsafe { t.days_since_year(clk, 1970) }) * 86_400 + i64::from(clk.hour * 3600 + clk.minute * 60 + clk.second)
+}
+
+/// The rain and storm shares for season `rank`: the menu's, else in the Florida
+/// overhaul its own for the season.
+fn florida_shares(rank: i32, c: Types) -> (Option<u32>, Option<u32>) {
+    let at = |table: &[Option<u32>; 8]| usize::try_from(rank).ok().and_then(|r| table.get(r).copied().flatten());
+    let florida = |own: Option<u32>, table| if c.florida && own.is_none() { at(table) } else { own };
+    // The menu's dry season rain scales the mod's own (the wet season is the game's).
+    let rain = if c.rain.is_none() { florida(None, &FLORIDA_RAIN).map(|r| r * c.dry_rain.unwrap_or(100) / 100) } else { c.rain };
+    (rain, florida(c.storms, &FLORIDA_STORMS))
+}
+
 /// What to show in place of a weather of look `look` (type `ty`) first seen on
 /// `day` in season `rank`, if anything.
 fn replacement(look: Look, ty: i32, day: i32, rank: i32, c: Types) -> Option<Look> {
@@ -451,8 +528,10 @@ fn replacement(look: Look, ty: i32, day: i32, rank: i32, c: Types) -> Option<Loo
     if look == Look::Hurricane {
         return None;
     }
+    let (rain, storms) = florida_shares(rank, c);
+    let c = Types { storms, ..c };
     // Rain asked for in the wet season only: the other seasons keep their own.
-    let rain = c.rain.filter(|_| !c.rain_wet_season || rank == 5 || rank == 6);
+    let rain = rain.filter(|_| !c.rain_wet_season || rank == 5 || rank == 6);
     let coin = |salt| dice(day, ty, salt) & 1 == 1;
     let shares = [(Look::Storm, c.storms), (Look::Wet, rain), (Look::Fog, c.fog), (Look::Clouds, c.clouds)];
     let sum: u32 = shares.iter().filter_map(|s| s.1).sum();
@@ -478,8 +557,11 @@ fn replacement(look: Look, ty: i32, day: i32, rank: i32, c: Types) -> Option<Loo
 /// # Safety
 /// On the title's thread, with the weather tables loaded.
 unsafe fn shown_in(t: &At, c: &mut Climate, ty: i32) -> i32 {
-    let choices = *c.types.get_or_insert_with(larp_hle::settings::weather_types);
-    if ty < 0 || choices == Types::default() {
+    let choices = *c.types.get_or_insert_with(types_now);
+    let how = larp_hle::settings::hurricanes();
+    // All as the game: nothing new is drawn, but what is on stays as drawn.
+    let off = choices == Types::default() && how == Hurricanes::Off;
+    if ty < 0 || (off && c.drawn.iter().all(|d| d.0 != ty)) {
         return ty;
     }
     unsafe {
@@ -488,15 +570,47 @@ unsafe fn shown_in(t: &At, c: &mut Climate, ty: i32) -> i32 {
         let known = c.drawn.iter().find(|d| (d.0, d.1) == (ty, rank)).map(|d| d.2);
         let to = known.unwrap_or_else(|| {
             let Some(look) = crate::sky::look_of(t.base, ty) else { return None };
-            let day = t.days_since_year(&get::<DateTime>(t.g(g.clock)), 1970);
-            let to = replacement(look, ty, day, rank, choices);
+            let clk = get::<DateTime>(t.g(g.clock));
+            // The schedule's day: a shuffle moves it on.
+            let day = t.days_since_year(&clk, 1970).wrapping_add(c.shuffle_days);
+            // A hurricane day: each weather that comes in now is the hurricane.
+            if look != Look::Hurricane && hurricane_window(day, rank, how).is_some_and(|w| w.contains(&clk.hour)) {
+                c.drawn.push((ty, rank, Some(Look::Hurricane)));
+                tracing::info!("weather: type #{ty} ({look:?}) shown as the hurricane (hurricane day, {:02}:{:02})", clk.hour, clk.minute);
+                return Some(Look::Hurricane);
+            }
+            let mut to = replacement(look, ty, day, rank, choices);
+            // Winter in the Florida overhaul: no new rain for 48 h after the last.
+            if choices.florida
+                && winter(rank)
+                && matches!(to.unwrap_or(look), Look::Wet | Look::Storm)
+                && winter_rain_waits(game_sec(t, &clk), c.last_winter_wet)
+                && dice(day, ty, 0xD27) % 100 >= WINTER_DRY_SLIP
+            {
+                to = (look != Look::Dry).then_some(Look::Dry);
+                tracing::info!("weather: winter: type #{ty} kept dry, under 48 h since the last rain");
+            }
             c.drawn.push((ty, rank, to));
             if let Some(to) = to {
                 tracing::info!("weather: type #{ty} ({look:?}) shown as {to:?} (menu)");
             }
             to
         });
-        to.and_then(|look| crate::sky::type_for(t.base, look)).map_or(ty, |i| i as i32)
+        let found = to.map(|look| {
+            let i = if look == Look::Hurricane {
+                crate::sky::hurricane_near(t.base, ty)
+            } else {
+                crate::sky::type_for(t.base, look)
+            };
+            (look, i)
+        });
+        if let Some((Look::Hurricane, None)) = found
+            && !c.hurricane_missing_warned
+        {
+            c.hurricane_missing_warned = true;
+            tracing::warn!("weather: no hurricane weather type in this build; hurricanes left out");
+        }
+        found.and_then(|f| f.1).map_or(ty, |i| i as i32)
     }
 }
 
@@ -509,31 +623,24 @@ pub(super) unsafe fn shown_as(t: &At, ty: u32) -> u32 {
     with(|c| unsafe { shown_in(t, c, ty as i32) }) as u32
 }
 
-/// Follows a new choice in the menu: fades to what the schedule's weather is
-/// shown as with it.
-///
-/// # Safety
-/// As [`tick`].
-unsafe fn new_types(t: &At, now: &Now) {
-    let want = larp_hle::settings::weather_types();
-    // Read again: the preview or a hurricane may have just begun.
-    let g = &t.w.globals;
-    let free = now.quiet && unsafe { get::<i32>(t.g(g.over_type_idx)) == -1 && get::<i32>(t.g(g.force_type_idx)) < 0 };
-    let fade = with(|c| match c.types {
+/// Follows a new choice in the menu: from the next weather the schedule
+/// brings in, with its own blend. The weathers on now keep what they were
+/// drawn as (a fade here would skip to its end in this build: a jump).
+unsafe fn new_types(_t: &At, _now: &Now) {
+    let want = types_now();
+    let changed = with(|c| match c.types {
+        Some(was) if was != want => {
+            c.types = Some(want);
+            true
+        }
         None => {
             c.types = Some(want);
             false
         }
-        Some(was) if was != want && free => {
-            c.types = Some(want);
-            c.drawn.clear();
-            true
-        }
         _ => false,
     });
-    if fade {
-        let to = unsafe { super::fade_to_schedule(t, &now.clk, 5.0, true) };
-        tracing::info!("weather: new choices, fading to type #{to}");
+    if changed {
+        tracing::info!("weather: new choices, from the next weather on");
     }
 }
 
@@ -544,7 +651,9 @@ unsafe fn new_types(t: &At, now: &Now) {
 /// # Safety
 /// On the title's thread, right after its dynamic weather update.
 pub(super) unsafe fn remap_types(t: &At) {
-    if with(|c| *c.types.get_or_insert_with(larp_hle::settings::weather_types)) == Types::default() {
+    if with(|c| *c.types.get_or_insert_with(types_now) == Types::default() && c.drawn.is_empty())
+        && larp_hle::settings::hurricanes() == Hurricanes::Off
+    {
         return;
     }
     unsafe {
@@ -552,7 +661,6 @@ pub(super) unsafe fn remap_types(t: &At) {
         let clk = get::<DateTime>(t.g(g.clock));
         let quiet = clock_is_valid(&clk)
             && get::<u8>(t.g(g.on_mission_flag)) == 0
-            && get_active_preset_count(t) == 0
             && get::<i32>(t.g(g.force_type_idx)) < 0
             && get::<u8>(t.g(g.freeze_weather)) == 0
             && get::<i32>(t.g(g.over_type_idx)) == -1
@@ -569,6 +677,14 @@ pub(super) unsafe fn remap_types(t: &At) {
                 }
             }
             c.drawn.retain(|d| looks.iter().any(|l| l.0 == d.0));
+            // Winter in the Florida overhaul: when it was last wet on screen.
+            let rank = (get::<u32>(t.g(g.active_cycle_idx)) * 2 + get::<u32>(t.g(g.active_season_idx))) as i32;
+            if c.types.is_some_and(|ty| ty.florida)
+                && winter(rank)
+                && crate::sky::wet_level(t.base).is_some_and(|w| w >= 0.5)
+            {
+                c.last_winter_wet = Some(game_sec(t, &clk));
+            }
         });
     }
 }
@@ -595,66 +711,21 @@ fn hurricane_window(day: i32, rank: i32, how: Hurricanes) -> Option<std::ops::Ra
     Some(start..start + hours)
 }
 
-/// Brings a hurricane in on a hurricane day, and hands the weather back after.
-unsafe fn hurricanes(t: &At, now: &Now) {
-    let how = larp_hle::settings::hurricanes();
-    let on = how != Hurricanes::Off;
-    let day = unsafe { t.days_since_year(&now.clk, 1970) };
-    let window = hurricane_window(day, now.cur_rank, how);
-    let hour = now.clk.hour;
-    let mut release = false;
-    let mut start: Option<i32> = None;
-    with(|c| {
-        if let Some((ty, for_day)) = c.hurricane {
-            let still_ours = now.force_type == ty || (now.force_type < 0 && now.over_type == ty);
-            if now.mission || !still_ours {
-                // A mission or a script took the weather (or it was let go elsewhere).
-                c.hurricane = None;
-                tracing::info!("weather: hurricane left to the mission or script that took the weather");
-                return;
-            }
-            let still = on && for_day == day && window.as_ref().is_some_and(|w| w.contains(&hour));
-            if !still {
-                c.hurricane = None;
-                release = true;
-            }
-            return;
-        }
-        if on && now.quiet && c.preview.is_none() && window.as_ref().is_some_and(|w| w.contains(&hour)) {
-            match unsafe { crate::sky::base_type_named(t.base, "hurricane") } {
-                Some(ty) => start = Some(ty as i32),
-                None => {
-                    if !c.hurricane_missing_warned {
-                        c.hurricane_missing_warned = true;
-                        tracing::warn!("weather: no hurricane weather type in this build; hurricanes left out");
-                    }
-                }
-            }
-        }
-        if let Some(ty) = start {
-            c.hurricane = Some((ty, day));
-        }
-    });
-    unsafe {
-        if let Some(ty) = start {
-            t.lock_mutex();
-            t.start_overtime_weather(ty as u32, HURRICANE_FADE_SEC, 1);
-            t.unlock_mutex();
-            tracing::info!(
-                "weather: hurricane coming in (type #{ty}) until {:02}:00",
-                window.as_ref().map_or(0, |w| w.end)
-            );
-        }
-        if release {
-            let to = back_to_schedule(t, &now.clk, HURRICANE_FADE_SEC);
-            tracing::info!("weather: hurricane passing, back to the schedule (type #{to})");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winter_waits_48_hours_after_rain() {
+        use super::winter_rain_waits;
+        let h = 3600;
+        assert!(!winter_rain_waits(1000 * h, None), "no rain yet");
+        assert!(!winter_rain_waits(1000 * h, Some(1000 * h - 30 * 60)), "still the same spell");
+        assert!(winter_rain_waits(1000 * h, Some(1000 * h - 2 * h)));
+        assert!(winter_rain_waits(1000 * h, Some(1000 * h - 47 * h)));
+        assert!(!winter_rain_waits(1000 * h, Some(1000 * h - 48 * h)), "48 h on");
+        assert!(!winter_rain_waits(1000 * h, Some(1001 * h)), "a load back in time");
+    }
 
     #[test]
     fn weather_types_follow_the_choices() {
@@ -699,6 +770,22 @@ mod tests {
             assert!((seen(look, much, Wet) - 50.0).abs() < 2.0 && (seen(look, much, Storm) - 50.0).abs() < 2.0);
         }
         assert_eq!(seen(Hurricane, Types { rain: Some(100), ..vanilla }, Hurricane), 100.0, "the game's hurricanes stay");
+        // The Florida overhaul: every season can rain and storm, winter seldom;
+        // the wet season keeps its own; a share set in the menu wins.
+        let florida = Types { florida: true, ..vanilla };
+        let rain_in = |rank: i32, c: Types| {
+            (0..20_000).filter(|&d| replacement(Dry, 30 + d % 7, d / 7, rank, c) == Some(Wet)).count() as f32 / 200.0
+        };
+        assert!((rain_in(0, florida) - 5.0).abs() < 1.5, "winter");
+        assert!((rain_in(4, florida) - 15.0).abs() < 2.0, "summer 1");
+        assert!(rain_in(4, florida) > rain_in(0, florida));
+        assert_eq!(rain_in(5, florida), 0.0, "the wet season is the game's own");
+        assert!((rain_in(0, Types { rain: Some(50), ..florida }) - 50.0).abs() < 2.0, "the menu's share");
+        assert_eq!(rain_in(0, vanilla), 0.0);
+        // The menu's dry season rain scales it: twice, none.
+        assert!((rain_in(0, Types { dry_rain: Some(200), ..florida }) - 10.0).abs() < 1.5);
+        assert_eq!(rain_in(0, Types { dry_rain: Some(0), ..florida }), 0.0);
+        assert_eq!(rain_in(0, Types { dry_rain: Some(200), ..vanilla }), 0.0, "not without the Florida overhaul");
         let less = seen(Fog, Types { less_fog: true, ..vanilla }, Fog);
         assert!((40.0..60.0).contains(&less), "{less}");
     }

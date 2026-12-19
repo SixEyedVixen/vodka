@@ -1683,5 +1683,7 @@ export default {
   "Thunderstorm": "激しい雷雨",
   "Thunder & lightning": "雷と稲妻",
   "Tropical storm": "熱帯暴風雨",
-  "Hurricane": "ハリケーン"
+  "Hurricane": "ハリケーン",
+  "Weather: dry season rain": "天候: 乾季の雨",
+  "Weather: change after sleep": "天候: 睡眠後の切り替え"
 } satisfies Record<string, string>

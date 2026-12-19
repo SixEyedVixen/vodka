@@ -1732,5 +1732,7 @@ export default {
   "Thunderstorm": "폭풍우",
   "Thunder & lightning": "천둥과 번개",
   "Tropical storm": "열대 폭풍",
-  "Hurricane": "허리케인"
+  "Hurricane": "허리케인",
+  "Weather: dry season rain": "날씨: 건기 비",
+  "Weather: change after sleep": "날씨: 수면 후 전환"
 } satisfies Record<string, string>

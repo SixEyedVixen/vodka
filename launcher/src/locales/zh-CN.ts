@@ -1716,5 +1716,7 @@ export default {
   "Thunderstorm": "雷雨",
   "Thunder & lightning": "雷电交加",
   "Tropical storm": "热带风暴",
-  "Hurricane": "飓风"
+  "Hurricane": "飓风",
+  "Weather: dry season rain": "天气：旱季降雨",
+  "Weather: change after sleep": "天气：睡眠后切换"
 } satisfies Record<string, string>

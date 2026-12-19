@@ -1521,5 +1521,7 @@ export default {
   "Thunderstorm": "Burza",
   "Thunder & lightning": "Burza z piorunami",
   "Tropical storm": "Burza tropikalna",
-  "Hurricane": "Huragan"
+  "Hurricane": "Huragan",
+  "Weather: dry season rain": "Pogoda: Deszcz w suchych porach",
+  "Weather: change after sleep": "Pogoda: Zmiana po śnie"
 } satisfies Record<string, string>

@@ -170,8 +170,13 @@ static RAIN_WHERE: AtomicU8 = AtomicU8::new(0);
 // When a new season is drawn out of turn: 0 default (its days only), else 1 + the choice
 // (0 restart, 1 every load, 2 its days only).
 static NEW_SEASON_AFTER: AtomicU8 = AtomicU8::new(0);
-// 0 default (on), 1 off, 2 on.
-static QUICK_AFTER_LOAD: AtomicU8 = AtomicU8::new(0);
+// Florida overhaul: the dry seasons' rain in percent of the mod's own; `SHARE_DEFAULT`: 100.
+static DRY_RAIN: AtomicI16 = AtomicI16::new(SHARE_DEFAULT);
+// After a sleep through the night, how long after the clock jumps the new season and
+// weather show, in ms; 0: the default.
+static SLEEP_DELAY_MS: AtomicU16 = AtomicU16::new(0);
+/// The default of that, so the new weather lands on the dark moment as he wakes.
+const SLEEP_DELAY_DEFAULT_MS: u16 = 3940;
 // In-game days; 0: default.
 static SEASON_DAYS: AtomicU8 = AtomicU8::new(0);
 // Counts every change of the shuffle choice.
@@ -218,12 +223,13 @@ pub enum Hurricanes {
     Chance(u32),
 }
 
-/// The F10 menu's hurricane choice; off when left at default.
+/// The F10 menu's hurricane choice; rare when left at default.
 pub fn hurricanes() -> Hurricanes {
+    // Stored as 1 + the choice (0 off, 1 rare, else a percent); left at default: rare.
     match HURRICANES.load(Ordering::Relaxed) {
-        0 => Hurricanes::Off,
-        1 => Hurricanes::Rare,
-        v => Hurricanes::Chance(u32::from(v).min(100)),
+        0 | 2 => Hurricanes::Rare,
+        1 => Hurricanes::Off,
+        v => Hurricanes::Chance(u32::from(v - 1).min(100)),
     }
 }
 
@@ -251,6 +257,12 @@ pub struct Types {
     pub less_clouds: bool,
     /// `rain` is for the rainy seasons only.
     pub rain_wet_season: bool,
+    /// The Florida overhaul is the season mode: every season can rain and storm,
+    /// where the menu leaves rain or storms at the game's. Set by `apps/larp`
+    /// `weather`, which knows the mode in force.
+    pub florida: bool,
+    /// Florida overhaul: the dry seasons' rain in percent of the mod's own (`None`: 100).
+    pub dry_rain: Option<u32>,
 }
 
 /// The F10 menu's weather type choices.
@@ -267,6 +279,8 @@ pub fn weather_types() -> Types {
         less_clouds: less(&CLOUDS),
         // Without a share for rain it says nothing.
         rain_wet_season: RAIN_WHERE.load(Ordering::Relaxed) == 2 && rain.is_some(),
+        florida: false,
+        dry_rain: share(&DRY_RAIN).filter(|&p| p != 100),
     }
 }
 
@@ -283,9 +297,13 @@ pub fn season_by_load() -> bool {
     NEW_SEASON_AFTER.load(Ordering::Relaxed) == 2
 }
 
-/// Whether the weather follows a season at once after a load.
-pub fn quick_after_load() -> bool {
-    keep_season() || switch(&QUICK_AFTER_LOAD) != Some(false)
+/// How long after the clock jumps in a sleep through the night the new season and
+/// weather come in, in ms.
+pub fn sleep_delay_ms() -> u32 {
+    match SLEEP_DELAY_MS.load(Ordering::Relaxed) {
+        0 => u32::from(SLEEP_DELAY_DEFAULT_MS),
+        v => u32::from(v),
+    }
 }
 
 /// The F10 menu's season length in in-game days; `None` when left at default.
@@ -354,18 +372,6 @@ fn season_choice(value: Option<f64>) -> u8 {
         Some(100) => 6,
         _ => 0,
     }
-}
-
-fn switch(a: &AtomicU8) -> Option<bool> {
-    match a.load(Ordering::Relaxed) {
-        1 => Some(false),
-        2 => Some(true),
-        _ => None,
-    }
-}
-
-fn store_switch(a: &AtomicU8, value: Option<f64>) {
-    a.store(value.map_or(0, |v| if v >= 0.5 { 2 } else { 1 }), Ordering::Relaxed);
 }
 
 /// Horizontal first-person FOV at 16:9, or None to leave the game in control.
@@ -556,7 +562,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::Rain
         | Target::RainWhere
         | Target::NewSeasonAfter
-        | Target::QuickAfterLoad
+        | Target::DryRain
+        | Target::SleepDelay
         | Target::SeasonDays
         | Target::ShuffleSeason
         | Target::WeatherPreview
@@ -634,7 +641,7 @@ fn ours(target: Target, value: Option<f64>) {
             RAIN_CHANCE.store(value.map_or(u8::MAX, |v| (v * 100.0).round().clamp(0.0, 100.0) as u8), Ordering::Relaxed)
         }
         Target::Hurricanes => {
-            HURRICANES.store(value.map_or(0, |v| v.round().clamp(0.0, 100.0) as u8), Ordering::Relaxed)
+            HURRICANES.store(value.map_or(0, |v| 1 + v.round().clamp(0.0, 100.0) as u8), Ordering::Relaxed)
         }
         Target::RainLength => {
             RAIN_LENGTH.store(value.map_or(0, |v| (v * 10.0).round().clamp(10.0, 50.0) as u8), Ordering::Relaxed)
@@ -653,7 +660,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NewSeasonAfter => {
             NEW_SEASON_AFTER.store(value.map_or(0, |v| 1 + v.round().clamp(0.0, 2.0) as u8), Ordering::Relaxed)
         }
-        Target::QuickAfterLoad => store_switch(&QUICK_AFTER_LOAD, value),
+        Target::DryRain => DRY_RAIN.store(share_value(value), Ordering::Relaxed),
+        Target::SleepDelay => SLEEP_DELAY_MS.store(value.map_or(0, |v| (v * 1000.0).round().clamp(1.0, 20_000.0) as u16), Ordering::Relaxed),
         Target::SeasonDays => SEASON_DAYS.store(value.map_or(0, |v| v.round().clamp(1.0, 30.0) as u8), Ordering::Relaxed),
         Target::SeasonOn(rank) => {
             SEASON_CHANCE[usize::from(rank & 7)].store(season_choice(value), Ordering::Relaxed);
@@ -737,7 +745,8 @@ fn ours_status(def: &Setting) -> String {
         | Target::Rain
         | Target::RainWhere
         | Target::NewSeasonAfter
-        | Target::QuickAfterLoad
+        | Target::DryRain
+        | Target::SleepDelay
         | Target::SeasonDays
         | Target::ShuffleSeason
         | Target::WeatherPreview
@@ -1203,7 +1212,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Rain
             | Target::RainWhere
             | Target::NewSeasonAfter
-            | Target::QuickAfterLoad
+            | Target::DryRain
+            | Target::SleepDelay
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
@@ -1267,7 +1277,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Rain
             | Target::RainWhere
             | Target::NewSeasonAfter
-            | Target::QuickAfterLoad
+            | Target::DryRain
+            | Target::SleepDelay
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview

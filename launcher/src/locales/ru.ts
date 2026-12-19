@@ -1771,5 +1771,7 @@ export default {
   "Thunderstorm": "Гроза",
   "Thunder & lightning": "Гром и молния",
   "Tropical storm": "Тропический шторм",
-  "Hurricane": "Ураган"
+  "Hurricane": "Ураган",
+  "Weather: dry season rain": "Погода: Дождь в сухие сезоны",
+  "Weather: change after sleep": "Погода: Смена после сна"
 } satisfies Record<string, string>

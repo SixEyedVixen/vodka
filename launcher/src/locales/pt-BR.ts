@@ -1521,5 +1521,7 @@ export default {
   "Thunderstorm": "Tempestade",
   "Thunder & lightning": "Raios e trovões",
   "Tropical storm": "Tempestade tropical",
-  "Hurricane": "Furacão"
+  "Hurricane": "Furacão",
+  "Weather: dry season rain": "Clima: Chuva na estação seca",
+  "Weather: change after sleep": "Clima: Troca após dormir"
 } satisfies Record<string, string>

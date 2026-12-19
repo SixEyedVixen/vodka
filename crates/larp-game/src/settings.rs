@@ -123,8 +123,12 @@ pub enum Target {
     /// When a new season is drawn out of turn: 0 after a restart, 1 at every load,
     /// 2 only when its days are over (the default: the season goes on after a restart or load).
     NewSeasonAfter,
-    /// Whether the weather follows a season at once after a load: 0 off, 1 on (default).
-    QuickAfterLoad,
+    /// Florida overhaul: how much the dry seasons rain, in percent of the mod's own
+    /// (`apps/larp` `weather`). Default: 100.
+    DryRain,
+    /// After a sleep through the night: seconds until the new season and weather
+    /// show, to land on the dark moment as the player wakes. Default: 3.94.
+    SleepDelay,
     /// In-game days each drawn season lasts. Default: `LARP_WEATHER_SEASON_DAYS`.
     SeasonDays,
     /// Any change draws a new season at once (`apps/larp` `weather`).
@@ -193,12 +197,13 @@ impl Target {
             Target::RainChance => Some("setx value, else 35%"),
             Target::RainFix => Some("launcher/setx value, else vanilla (off)"),
             Target::RainLength => Some("vanilla, x1"),
-            Target::Hurricanes => Some("vanilla, off"),
+            Target::Hurricanes => Some("vanilla, rare"),
             Target::DayLength | Target::NightLength => Some("vanilla, 100%"),
             Target::Fog | Target::Clouds | Target::Storms | Target::Rain => Some("vanilla, the game's own"),
             Target::RainWhere => Some("vanilla, all seasons"),
             Target::NewSeasonAfter => Some("vanilla, its days only"),
-            Target::QuickAfterLoad => Some("vanilla, on"),
+            Target::DryRain => Some("vanilla, 100%"),
+            Target::SleepDelay => Some("vanilla, 3.94"),
             Target::SeasonDays => Some("setx value, else vanilla (2 days)"),
             Target::ShuffleSeason => Some("vanilla, no shuffle"),
             Target::WeatherPreview | Target::WeatherPick => Some("vanilla, off"),
@@ -246,7 +251,8 @@ impl Target {
             | Target::Rain
             | Target::RainWhere
             | Target::NewSeasonAfter
-            | Target::QuickAfterLoad
+            | Target::DryRain
+            | Target::SleepDelay
             | Target::SeasonDays
             | Target::ShuffleSeason
             | Target::WeatherPreview
@@ -541,6 +547,19 @@ const WEATHER_PICKS: &[Choice] = &[
   c("thunder & lightning", 16.0),
   c("tropical storm", 17.0),
   c("hurricane", 18.0),
+];
+
+/// How much the dry seasons rain in the Florida overhaul, in percent of its own.
+const DRY_RAINS: &[Choice] = &[c("0%", 0.0), c("50%", 50.0), c("100%", 100.0), c("150%", 150.0), c("200%", 200.0), c("300%", 300.0)];
+/// Seconds after the clock jumps in a sleep until the change shows.
+const SLEEP_DELAYS: &[Choice] = &[
+    c("1", 1.0),
+    c("2", 2.0),
+    c("3", 3.0),
+    c("3.94", 3.94),
+    c("5", 5.0),
+    c("7", 7.0),
+    c("10", 10.0),
 ];
 
 const RAIN_LENGTHS: &[Choice] = &[c("x1", 1.0), c("x1.5", 1.5), c("x2", 2.0), c("x3", 3.0)];
@@ -1222,12 +1241,22 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     Setting {
-        key: "quick_change_after_load",
+        key: "dry_season_rain",
         page: Page::Weather,
-        label: "Weather: quick change on load",
-        about: "The weather follows a new season within seconds after a load, not over a minute.",
-        target: Target::QuickAfterLoad,
-        choices: SWITCH,
+        label: "Weather: dry season rain",
+        about: "Florida overhaul: rain outside the rainy seasons. 100%: winter 5%, spring 7-10%, summer 15% of the time.",
+        target: Target::DryRain,
+        choices: DRY_RAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "sleep_delay",
+        page: Page::Weather,
+        label: "Weather: change after sleep",
+        about: "After sleeping through the night: seconds until the new season and weather show, to land on the dark moment as you wake.",
+        target: Target::SleepDelay,
+        choices: SLEEP_DELAYS,
         when: When::Now,
         env: None,
     },
@@ -1235,7 +1264,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "hurricanes",
         page: Page::Weather,
         label: "Weather: hurricanes",
-        about: "Rare: a few wet-season days. A percentage: the chance of a hurricane day in any season. Missions keep their own weather.",
+        about: "Rare (default): a few wet-season days. A percentage: the chance of a hurricane day in any season. Missions keep their own weather.",
         target: Target::Hurricanes,
         choices: HURRICANE_LEVELS,
         when: When::Now,
@@ -1315,7 +1344,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "weather_pick",
         page: Page::Weather,
         label: "Weather: pick weather",
-        about: "Test tool: shows the weather you pick and holds it, in free roam. Off: back to the schedule. A mission ends it.",
+        about: "Test tool: blends to the weather you pick (about 30 s) and holds it, in free roam. Off: blends back. A mission ends it.",
         target: Target::WeatherPick,
         choices: WEATHER_PICKS,
         when: When::Now,
@@ -1726,7 +1755,7 @@ mod tests {
         let keys = [
             "weather_seasons", "season_days", "shuffle_season", "season_spring_2", "season_summer_2",
             "rain_chance", "rain_length", "hurricanes", "fog", "clouds", "storms", "rain", "rain_where", "weather_pick",
-            "new_season_after", "quick_change_after_load", "weather_preview", "rain_fix", "day_length", "night_length",
+            "new_season_after", "dry_season_rain", "sleep_delay", "weather_preview", "rain_fix", "day_length", "night_length",
             "season_winter_1", "season_winter_2", "season_spring_1", "season_summer_1", "season_autumn_1", "season_autumn_2",
         ];
         for key in keys {
